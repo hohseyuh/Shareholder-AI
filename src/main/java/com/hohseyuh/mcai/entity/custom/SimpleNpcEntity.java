@@ -318,7 +318,10 @@ public class SimpleNpcEntity extends PathAwareEntity {
         nbt.putString("MinerClass", this.minerClass.name());
         nbt.putString("CurrentJob", this.currentJob.name());
         nbt.putBoolean("IsRequestingTool", this.isRequestingTool);
-        nbt.putLong("GuardPost", this.guardPost.asLong());
+        // Only guards have a post
+        if (this.guardPost != null) {
+            nbt.putLong("GuardPost", this.guardPost.asLong());
+        }
 
         NbtList list = new NbtList();
         for (int i = 0; i < this.inventory.size(); ++i) {
@@ -330,10 +333,6 @@ public class SimpleNpcEntity extends PathAwareEntity {
             }
         }
         nbt.put("Inventory", list);
-
-        if (nbt.contains("GuardPost")) {
-            this.guardPost = BlockPos.fromLong(nbt.getLong("GuardPost"));
-        }
     }
 
     @Override
@@ -354,6 +353,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
             }
         }
         this.isRequestingTool = nbt.getBoolean("IsRequestingTool");
+        this.guardPost = nbt.contains("GuardPost") ? BlockPos.fromLong(nbt.getLong("GuardPost")) : null;
 
         NbtList list = nbt.getList("Inventory", 10);
         for (int i = 0; i < list.size(); ++i) {
