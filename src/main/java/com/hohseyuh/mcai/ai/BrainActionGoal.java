@@ -5,6 +5,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.hohseyuh.mcai.entity.custom.SimpleNpcEntity;
 import net.minecraft.block.BlockState;
+import net.minecraft.enchantment.EnchantmentHelper;
+import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.ItemEntity;
@@ -19,6 +21,8 @@ import net.minecraft.item.ArmorItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.item.MaceItem;
+import net.minecraft.registry.RegistryKeys;
+import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.util.Hand;
 import net.minecraft.util.math.BlockPos;
@@ -36,6 +40,7 @@ public class BrainActionGoal extends Goal {
     private static final int ATTACK_COOLDOWN = 15;
     private static final int MACE_COOLDOWN = 33; // the mace swings slowly
     private static final double LEAP_SPEED = 0.8; // about 4 blocks high
+    private static final int WIND_BURST_LEVEL = 1; // 1 to 3, higher throws the NPC higher
     private static final double JUMP_SPEED = 0.42;
     private static final double LEAP_RANGE_SQ = 16.0;
     private static final int STUCK_LIMIT = 40; // ticks standing still before giving up
@@ -50,6 +55,7 @@ public class BrainActionGoal extends Goal {
     private int stuckTicks;
     private int attackCooldown;
     private boolean leaping;
+    private boolean windborne; // thrown up by wind, which also softens the landing
     private float breakingProgress;
     private BlockPos crackedBlock;
 
@@ -164,15 +170,20 @@ public class BrainActionGoal extends Goal {
             return;
         }
         npc.getLookControl().lookAt(target, 30.0F, 30.0F);
+        boolean wantsSmash = action.has("smash") && action.get("smash").getAsBoolean();
+        if (wantsSmash && windborne && !npc.isOnGround())
+            leaping = true; // Still up from the last Wind Burst: come down on the next enemy
         if (leaping) {
             smash(target);
             return;
         }
-        if (action.has("smash") && action.get("smash").getAsBoolean() && attackCooldown == 0 && npc.isOnGround()
+        if (wantsSmash && attackCooldown == 0 && npc.isOnGround()
                 && npc.squaredDistanceTo(target) < LEAP_RANGE_SQ) {
             leaping = true;
             npc.getNavigation().stop();
             boolean windLaunch = action.has("windSlot") && throwWindChargeDown(action.get("windSlot").getAsInt());
+            windborne = windLaunch;
+            addWindBurst(npc.getMainHandStack());
             npc.setVelocity(0, windLaunch ? JUMP_SPEED : LEAP_SPEED, 0);
             npc.velocityDirty = true;
             return;
@@ -210,8 +221,12 @@ public class BrainActionGoal extends Goal {
             target.damage(source, damage);
             npc.playSound(SoundEvents.ITEM_MACE_SMASH_GROUND, 1.0F, 1.0F);
             npc.getWorld().syncWorldEvent(WorldEvents.SMASH_ATTACK, target.getSteppingPos(), 750);
+            npc.setVelocity(0, 0.01, 0);
+            // Runs the mace's enchantments. Wind Burst needs the fall distance, so this comes before onLanding.
+            EnchantmentHelper.onTargetDamaged((ServerWorld) npc.getWorld(), target, source);
             npc.onLanding(); // A smash that lands breaks the fall
             endLeap();
+            windborne = npc.getVelocity().y > 0.1;
         } else if (falling && npc.isOnGround()) {
             endLeap(); // Missed
         }
@@ -236,6 +251,19 @@ public class BrainActionGoal extends Goal {
     private void endLeap() {
         leaping = false;
         attackCooldown = MACE_COOLDOWN;
+    }
+
+    /** True once per flight, so falling after a wind launch does not hurt. */
+    public boolean takeSoftLanding() {
+        boolean soft = windborne;
+        windborne = false;
+        return soft;
+    }
+
+    private void addWindBurst(ItemStack mace) {
+        npc.getRegistryManager().get(RegistryKeys.ENCHANTMENT).getEntry(Enchantments.WIND_BURST)
+                .filter(windBurst -> EnchantmentHelper.getLevel(windBurst, mace) == 0)
+                .ifPresent(windBurst -> mace.addEnchantment(windBurst, WIND_BURST_LEVEL));
     }
 
     private boolean holdsMace() {
@@ -300,6 +328,8 @@ public class BrainActionGoal extends Goal {
         }
         EquipmentSlot target = stack.getItem() instanceof ArmorItem armor ? armor.getSlotType() : EquipmentSlot.MAINHAND;
         npc.getInventory().setStack(slot, npc.getEquippedStack(target));
+        if (stack.getItem() instanceof MaceItem)
+            addWindBurst(stack);
         npc.equipStack(target, stack);
         finish(true);
     }

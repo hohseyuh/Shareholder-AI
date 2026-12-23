@@ -11,6 +11,7 @@ import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.ai.goal.*;
 import net.minecraft.entity.attribute.DefaultAttributeContainer;
 import net.minecraft.entity.attribute.EntityAttributes;
+import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.PathAwareEntity;
 import net.minecraft.entity.player.PlayerEntity;
@@ -169,6 +170,12 @@ public class SimpleNpcEntity extends PathAwareEntity {
             nextOreScan = this.age + ORE_SCAN_INTERVAL;
         }
         return visibleOres;
+    }
+
+    @Override
+    public boolean handleFallDamage(float fallDistance, float damageMultiplier, DamageSource damageSource) {
+        return !this.brainGoal.takeSoftLanding()
+                && super.handleFallDamage(fallDistance, damageMultiplier, damageSource);
     }
 
     @Override
