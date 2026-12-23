@@ -9,6 +9,13 @@ public class SimpleNpcModel extends BipedEntityModel<SimpleNpcEntity> {
         super(root);
     }
 
+    @Override
+    public void setAngles(SimpleNpcEntity npc, float limbAngle, float limbDistance, float animationProgress,
+            float headYaw, float headPitch) {
+        this.sneaking = npc.isInSneakingPose();
+        super.setAngles(npc, limbAngle, limbDistance, animationProgress, headYaw, headPitch);
+    }
+
     public static TexturedModelData getTexturedModelData() {
         ModelData modelData = BipedEntityModel.getModelData(Dilation.NONE, 0f);
         return TexturedModelData.of(modelData, 64, 64);

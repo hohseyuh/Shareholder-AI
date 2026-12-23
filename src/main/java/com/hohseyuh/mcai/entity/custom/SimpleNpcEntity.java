@@ -4,6 +4,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.hohseyuh.mcai.Mcai;
 import com.hohseyuh.mcai.ai.*;
+import com.hohseyuh.mcai.inventory.NpcInventory;
+import com.hohseyuh.mcai.inventory.NpcScreenHandler;
 import net.minecraft.block.BlockState;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.EquipmentSlot;
@@ -15,11 +17,13 @@ import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.PathAwareEntity;
 import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtList;
+import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
 import net.minecraft.text.Text;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
@@ -57,9 +61,11 @@ public class SimpleNpcEntity extends PathAwareEntity {
     private int nextOreScan = 0;
 
     // Inventory
-    private final SimpleInventory inventory = new SimpleInventory(27);
+    private final NpcInventory inventory = new NpcInventory();
+    private final Emote emote = new Emote(this);
+    private boolean menuOpen = false;
 
-    private static final String[] RANDOM_NAMES = { "Cavid", "Elvin", "Ruslan", "Qedim" };
+    private static final String[] RANDOM_NAMES = { "Tural", "Omar" };
 
     public SimpleNpcEntity(EntityType<? extends PathAwareEntity> entityType, World world) {
         super(entityType, world);
@@ -121,6 +127,10 @@ public class SimpleNpcEntity extends PathAwareEntity {
         JsonObject orders = thought.getAsJsonObject("orders");
         this.brainGoal.setAction(thought.getAsJsonObject("action"));
         this.reason = thought.get("reason").getAsString();
+        if (thought.has("emote")) {
+            JsonObject gesture = thought.getAsJsonObject("emote");
+            this.emote.start(gesture.get("kind").getAsString(), gesture.get("ticks").getAsInt());
+        }
         thought.getAsJsonArray("say").forEach(line -> this.sendMessage(line.getAsString()));
         for (JsonElement command : thought.getAsJsonArray("commands")) {
             if (command.getAsString().equals("promote"))
@@ -185,6 +195,49 @@ public class SimpleNpcEntity extends PathAwareEntity {
     }
 
     // =============================================================
+    // 1C. INVENTORY
+    // =============================================================
+    // The hand is the selected hotbar slot. inventory is still null while the super constructor runs.
+    @Override
+    public ItemStack getEquippedStack(EquipmentSlot slot) {
+        return slot == EquipmentSlot.MAINHAND && inventory != null
+                ? inventory.getStack(inventory.getSelected())
+                : super.getEquippedStack(slot);
+    }
+
+    @Override
+    public void equipStack(EquipmentSlot slot, ItemStack stack) {
+        if (slot == EquipmentSlot.MAINHAND && inventory != null)
+            inventory.setStack(inventory.getSelected(), stack);
+        else
+            super.equipStack(slot, stack);
+    }
+
+    @Override
+    protected ActionResult interactMob(PlayerEntity player, Hand hand) {
+        if (!this.getWorld().isClient) {
+            player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
+                    (syncId, playerInventory, viewer) -> new NpcScreenHandler(syncId, playerInventory, this),
+                    this.getName()));
+        }
+        return ActionResult.success(this.getWorld().isClient);
+    }
+
+    public boolean isMenuOpen() {
+        return menuOpen;
+    }
+
+    public void setMenuOpen(boolean open) {
+        this.menuOpen = open;
+    }
+
+    @Override
+    protected void dropInventory() {
+        super.dropInventory();
+        this.inventory.clearToList().forEach(this::dropStack);
+    }
+
+    // =============================================================
     // 2. SENSES (TICK LOGIC)
     // =============================================================
     @Override
@@ -203,8 +256,11 @@ public class SimpleNpcEntity extends PathAwareEntity {
         }
 
         validateFollowTarget();
-        if (isBrainConnected())
+        if (isBrainConnected()) {
+            emote.tick();
             return;
+        }
+        emote.stop();
 
         // Orders the brain never received
         PlayerEntity speaker = heard.isEmpty() ? null : this.getWorld().getClosestPlayer(this, 64);
@@ -260,7 +316,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
             // 1. Drop Backpack Contents
             for (int i = 0; i < this.inventory.size(); i++) {
                 ItemStack stack = this.inventory.getStack(i);
-                if (!stack.isEmpty()) {
+                if (!stack.isEmpty() && i != this.inventory.getSelected()) {
                     dropItemToPlayer(dropTargetPlayer, stack);
                     this.inventory.setStack(i, ItemStack.EMPTY);
                     droppedSomething = true;
@@ -349,7 +405,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
     }
 
     // Required for Goals
-    public SimpleInventory getInventory() {
+    public NpcInventory getInventory() {
         return this.inventory;
     }
 
@@ -432,6 +488,8 @@ public class SimpleNpcEntity extends PathAwareEntity {
             nbt.putLong("GuardPost", this.guardPost.asLong());
         }
 
+        nbt.putInt("SelectedSlot", this.inventory.getSelected());
+
         NbtList list = new NbtList();
         for (int i = 0; i < this.inventory.size(); ++i) {
             ItemStack stack = this.inventory.getStack(i);
@@ -472,6 +530,14 @@ public class SimpleNpcEntity extends PathAwareEntity {
                 ItemStack stack = ItemStack.fromNbt(this.getRegistryManager(), itemNbt).orElse(ItemStack.EMPTY);
                 this.inventory.setStack(j, stack);
             }
+        }
+        this.inventory.setSelected(nbt.getInt("SelectedSlot"));
+
+        // Older saves kept the held item outside the inventory
+        ItemStack oldHand = super.getEquippedStack(EquipmentSlot.MAINHAND);
+        if (!oldHand.isEmpty()) {
+            super.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+            this.inventory.holdNew(oldHand);
         }
     }
 }

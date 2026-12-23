@@ -1,7 +1,6 @@
 package com.hohseyuh.mcai.ai;
 
 import com.hohseyuh.mcai.entity.custom.SimpleNpcEntity;
-import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.ai.goal.Goal;
 import net.minecraft.item.ItemStack;
@@ -167,14 +166,7 @@ public class NpcMeleeAttackGoal extends Goal {
         
         // Equip the best sword found
         if (!bestSword.isEmpty()) {
-            // Store current main hand item in inventory if not empty
-            if (!mainHand.isEmpty()) {
-                npc.getInventory().addStack(mainHand);
-            }
-            
-            // Equip the sword
-            npc.equipStack(EquipmentSlot.MAINHAND, bestSword);
-            npc.getInventory().setStack(bestSwordSlot, ItemStack.EMPTY);
+            npc.getInventory().hold(bestSwordSlot);
             npc.sendMessage("Drawing " + bestSword.getName().getString() + "!");
         }
     }

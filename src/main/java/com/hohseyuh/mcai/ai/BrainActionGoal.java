@@ -326,11 +326,14 @@ public class BrainActionGoal extends Goal {
             finish(false);
             return;
         }
-        EquipmentSlot target = stack.getItem() instanceof ArmorItem armor ? armor.getSlotType() : EquipmentSlot.MAINHAND;
-        npc.getInventory().setStack(slot, npc.getEquippedStack(target));
-        if (stack.getItem() instanceof MaceItem)
-            addWindBurst(stack);
-        npc.equipStack(target, stack);
+        if (stack.getItem() instanceof ArmorItem armor) {
+            npc.getInventory().setStack(slot, npc.getEquippedStack(armor.getSlotType()));
+            npc.equipStack(armor.getSlotType(), stack);
+        } else {
+            if (stack.getItem() instanceof MaceItem)
+                addWindBurst(stack);
+            npc.getInventory().hold(slot);
+        }
         finish(true);
     }
 

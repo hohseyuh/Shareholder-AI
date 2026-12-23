@@ -38,6 +38,8 @@ public final class NpcSenses {
 
         JsonObject senses = new JsonObject();
         senses.addProperty("id", npc.getUuidAsString());
+        senses.addProperty("name", npc.getName().getString());
+        senses.addProperty("menuOpen", npc.isMenuOpen());
         senses.addProperty("resync", !npc.isBrainConnected());
         senses.addProperty("health", npc.getHealth());
         senses.addProperty("maxHealth", npc.getMaxHealth());
@@ -59,8 +61,8 @@ public final class NpcSenses {
         JsonArray inventory = new JsonArray();
         for (int slot = 0; slot < npc.getInventory().size(); slot++) {
             ItemStack stack = npc.getInventory().getStack(slot);
-            if (stack.isEmpty())
-                continue;
+            if (stack.isEmpty() || slot == npc.getInventory().getSelected())
+                continue; // The selected slot is the hand
             JsonObject entry = new JsonObject();
             entry.addProperty("slot", slot);
             entry.addProperty("item", name(stack));

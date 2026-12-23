@@ -120,7 +120,6 @@ public class PickupItemGoal extends Goal {
 
     private void pickUp() {
         ItemStack stack = targetItem.getStack();
-        ItemStack currentHand = npc.getMainHandStack();
         boolean shouldEquip = false;
 
         // Auto-Equip Logic for Miner
@@ -134,9 +133,9 @@ public class PickupItemGoal extends Goal {
         }
 
         if (shouldEquip) {
-            if (!currentHand.isEmpty())
-                npc.getInventory().addStack(currentHand);
-            npc.equipStack(EquipmentSlot.MAINHAND, stack);
+            ItemStack rest = npc.getInventory().holdNew(stack.copy());
+            if (!rest.isEmpty())
+                npc.dropStack(rest);
             npc.sendMessage("Equipping " + stack.getName().getString());
         }
         // Auto-Equip Armor
