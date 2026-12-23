@@ -81,7 +81,11 @@ class Brain:
         if player and player["distance"] <= HEARING_RANGE:
             orders += voice
         for order in filter(None, orders):
-            self.obey(order, memory, npc, says, commands)
+            excuse = self.character.excuse(npc["name"], order, self.troubles(npc, world["night"]))
+            if excuse:
+                says.append(excuse)
+            else:
+                self.obey(order, memory, npc, says, commands)
 
         view = self.perceive(memory, npc, now)
         evidence = observe(npc["health"], npc["maxHealth"], view["threats"], npc["recentlyHurt"], world["night"])
@@ -128,6 +132,18 @@ class Brain:
         return reply
 
     # --- Orders ---
+
+    def troubles(self, npc, night):
+        """What could make an order a bad idea right now, for a character who likes to argue."""
+        items = [npc["hand"] or "", *(entry["item"] for entry in npc["inventory"])]
+        return [name for name, true in {
+            "lowHealth": npc["health"] <= 0.4 * npc["maxHealth"],
+            "enemies": any(enemy["visible"] for enemy in npc["enemies"]),
+            "noPickaxe": not any(kindOf(item) == "pickaxe" for item in items),
+            "noWeapon": not any(isWeapon(item) for item in items),
+            "night": night,
+            "rain": npc["weather"] != "clear",
+        }.items() if true]
 
     def obey(self, order, memory, npc, says, commands):
         here = npc["pos"]
@@ -176,7 +192,8 @@ class Brain:
             if kind == "drop":
                 memory.errand = None
                 memory.droppedUntil = now + 3
-                events["delivered"] = memory.actionWhat
+                if memory.actionWhat != "nothing":
+                    events["delivered"] = memory.actionWhat
             elif kind == "attack":
                 events["killed"] = memory.actionWhat.replace("_", " ")
             elif kind == "mineBlock" and "diamond" in memory.actionWhat:
@@ -320,7 +337,7 @@ class Brain:
                 slots = [HAND] if npc["hand"] else []
             else:
                 slots = [entry["slot"] for entry in npc["inventory"] if kindOf(entry["item"]) in ("loot", "other")]
-            drop = {"type": "drop", "slots": slots, "what": memory.errand}
+            drop = {"type": "drop", "slots": slots, "what": memory.errand if slots else "nothing"}
             if player["distance"] > 3:
                 return [{"type": "moveTo", "pos": player["pos"], "speed": 1.3, "what": "player"}, drop]
             return [drop]
