@@ -8,7 +8,7 @@ from math import dist
 
 from danger import dangerProbability, observe
 from intent_resolver import IntentResolver
-from knowledge import RANKS, SWORD_DAMAGE, armorSlot, kindOf, oreInfo, tierOf
+from knowledge import RANKS, armorSlot, isWeapon, killTime, kindOf, oreInfo, tierOf, weaponStats
 from planner import planMining
 from rules import forwardChain
 from utility import expectedUtilities, winChance
@@ -85,7 +85,7 @@ class Brain:
 
         goals = [goal for goal in ("flee", "fight", "deliver", "collect", "mine", "follow", "return")
                  if "can" + goal.capitalize() in known] + ["idle"]
-        win = winChance(npc["health"], len(npc["armor"]), view["damage"], view["threats"])
+        win = winChance(npc["health"], len(npc["armor"]), view["weapon"], view["threats"])
         scores = expectedUtilities(goals, danger, win, memory.job == "GUARD", memory.goal)
 
         ranked = sorted(scores, key=scores.get, reverse=True)
@@ -198,9 +198,9 @@ class Brain:
         anchor = memory.post or (player["pos"] if player else npc["pos"])  # a guard told to follow protects the player
         enemiesToFight = [threat for threat in threats if threat["entity"] in sensed and available("attack", threat["entity"]) and (
             threat["distance"] < 5 or guarding and dist(threat["pos"], anchor) <= GUARD_RADIUS)]
-        swordInHand = held is not None and kindOf(held) == "sword"
-        gear = self.unwornGear(npc, memory.job, swordInHand)
-        wanted = [item for item in items if self.wants(item["item"], memory.job, npc, swordInHand)]
+        betterWeapon = self.betterWeapon(npc)
+        gear = self.unwornGear(npc, betterWeapon if guarding else None)
+        wanted = [item for item in items if self.wants(item["item"], memory.job, npc)]
 
         bestTier = max([heldTier, *bagPickaxes.values(), *(pickaxe["tier"] for pickaxe in groundPickaxes)])
         place = memory.post or memory.place
@@ -226,10 +226,19 @@ class Brain:
         return {
             "facts": facts, "threats": threats, "enemiesToFight": enemiesToFight, "ores": ores, "heldTier": heldTier,
             "bagPickaxes": bagPickaxes, "groundPickaxes": groundPickaxes, "wanted": wanted, "gear": gear,
-            "place": place, "damage": 3 + (SWORD_DAMAGE[tierOf(held)] - 1 if swordInHand else 0),
+            "place": place, "betterWeapon": betterWeapon, "weapon": weaponStats(held, npc["roomToLeap"]),
         }
 
-    def unwornGear(self, npc, job, swordInHand):
+    def betterWeapon(self, npc):
+        """The weapon in the bag that kills faster than what is in the hand, if any."""
+        weapons = [entry for entry in npc["inventory"] if isWeapon(entry["item"])]
+        best = min(weapons, key=lambda entry: killTime(weaponStats(entry["item"])), default=None)
+        return best if best and self.isBetter(best["item"], npc["hand"]) else None
+
+    def isBetter(self, weapon, held):
+        return killTime(weaponStats(weapon)) < killTime(weaponStats(held))
+
+    def unwornGear(self, npc, weapon):
         """Slots in the bag holding something worth putting on now."""
         worn = set(npc["armor"])
         gear = []
@@ -238,19 +247,17 @@ class Brain:
             if slot and slot not in worn:
                 gear.append(entry)
                 worn.add(slot)
-        if job == "GUARD" and not swordInHand:
-            swords = [entry for entry in npc["inventory"] if kindOf(entry["item"]) == "sword"]
-            if swords:
-                gear.append(max(swords, key=lambda entry: tierOf(entry["item"])))
+        if weapon:
+            gear.append(weapon)
         return gear
 
-    def wants(self, item, job, npc, swordInHand):
+    def wants(self, item, job, npc):
         kind = kindOf(item)
         if job == "MINER":
             return kind == "loot"  # pickaxes are the planner's business
         if job == "GUARD":
-            if kind == "sword":
-                return not swordInHand or tierOf(item) > tierOf(npc["hand"])
+            if isWeapon(item):
+                return self.isBetter(item, npc["hand"])
             return kind == "armor" and armorSlot(item) not in npc["armor"]
         return False
 
@@ -264,7 +271,11 @@ class Brain:
             return [{"type": "moveAway", "pos": nearest["pos"], "what": nearest["type"]}]
         if goal == "fight":
             target = min(view["enemiesToFight"], key=lambda threat: threat["distance"])
-            return [{"type": "attack", "entity": target["entity"], "what": target["type"]}]
+            attack = {"type": "attack", "entity": target["entity"], "what": target["type"],
+                      "smash": npc["hand"] == "mace" and npc["roomToLeap"]}
+            if view["betterWeapon"]:
+                return [{"type": "equip", "slot": view["betterWeapon"]["slot"], "what": view["betterWeapon"]["item"]}, attack]
+            return [attack]
         if goal == "mine":
             steps, _ = planMining(npc["pos"], view["heldTier"], view["bagPickaxes"], view["groundPickaxes"], view["ores"])
             return steps
@@ -304,7 +315,7 @@ class Brain:
 
     def explain(self, goal, steps, danger, npc, scores):
         step = steps[0]
-        doing = " ".join(filter(None, (step["type"], step.get("what"))))
+        doing = " ".join(filter(None, ("smash" if step.get("smash") else step["type"], step.get("what"))))
         plan = f" (step 1 of {len(steps)})" if len(steps) > 1 else ""
         others = sorted((name for name in scores if name != goal), key=scores.get, reverse=True)[:2]
         rest = "".join(f", {name} {scores[name]:.2f}" for name in others)

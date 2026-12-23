@@ -11,12 +11,17 @@ import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.ai.NoPenaltyTargeting;
 import net.minecraft.entity.ai.goal.Goal;
+import net.minecraft.entity.attribute.EntityAttributes;
+import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ArmorItem;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.MaceItem;
+import net.minecraft.sound.SoundEvents;
 import net.minecraft.util.Hand;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.WorldEvents;
 
 import java.util.EnumSet;
 
@@ -27,6 +32,9 @@ import java.util.EnumSet;
 public class BrainActionGoal extends Goal {
     private static final double MINING_REACH_SQ = 20.25; // 4.5 blocks
     private static final int ATTACK_COOLDOWN = 15;
+    private static final int MACE_COOLDOWN = 33; // the mace swings slowly
+    private static final double LEAP_SPEED = 0.8; // about 4 blocks high
+    private static final double LEAP_RANGE_SQ = 16.0;
     private static final int STUCK_LIMIT = 40; // ticks standing still before giving up
 
     private final SimpleNpcEntity npc;
@@ -38,6 +46,7 @@ public class BrainActionGoal extends Goal {
     private int ticks;
     private int stuckTicks;
     private int attackCooldown;
+    private boolean leaping;
     private float breakingProgress;
     private BlockPos crackedBlock;
 
@@ -98,6 +107,7 @@ public class BrainActionGoal extends Goal {
         breakingProgress = 0;
         ticks = 0;
         stuckTicks = 0;
+        leaping = false;
     }
 
     private void finish(boolean success) {
@@ -149,6 +159,18 @@ public class BrainActionGoal extends Goal {
             return;
         }
         npc.getLookControl().lookAt(target, 30.0F, 30.0F);
+        if (leaping) {
+            smash(target);
+            return;
+        }
+        if (action.has("smash") && action.get("smash").getAsBoolean() && attackCooldown == 0 && npc.isOnGround()
+                && npc.squaredDistanceTo(target) < LEAP_RANGE_SQ) {
+            leaping = true;
+            npc.getNavigation().stop();
+            npc.setVelocity(0, LEAP_SPEED, 0);
+            npc.velocityDirty = true;
+            return;
+        }
         float reach = npc.getWidth() * 2.5F + target.getWidth();
         if (npc.squaredDistanceTo(target) > reach * reach) {
             walkTo(target.getPos(), 1.4);
@@ -157,10 +179,45 @@ public class BrainActionGoal extends Goal {
         npc.getNavigation().stop();
         stuckTicks = 0;
         if (attackCooldown == 0) {
-            attackCooldown = ATTACK_COOLDOWN;
+            attackCooldown = holdsMace() ? MACE_COOLDOWN : ATTACK_COOLDOWN;
             npc.swingHand(Hand.MAIN_HAND);
             npc.tryAttack(target);
         }
+    }
+
+    /** In the air: steer over the target, then hit on the way down. Minecraft gives the fall bonus only to players. */
+    private void smash(LivingEntity target) {
+        Vec3d velocity = npc.getVelocity();
+        Vec3d toTarget = target.getPos().subtract(npc.getPos());
+        double distance = toTarget.horizontalLength();
+        double drift = distance < 0.1 ? 0 : Math.min(0.3, distance * 0.3) / distance;
+        npc.setVelocity(toTarget.x * drift, velocity.y, toTarget.z * drift);
+        npc.velocityDirty = true;
+
+        boolean falling = velocity.y < 0;
+        if (falling && npc.getY() - target.getY() < 1.2 && distance < 2.0) {
+            DamageSource source = npc.getDamageSources().mobAttack(npc);
+            float damage = (float) npc.getAttributeValue(EntityAttributes.GENERIC_ATTACK_DAMAGE);
+            if (npc.getMainHandStack().getItem() instanceof MaceItem mace)
+                damage += mace.getBonusAttackDamage(target, damage, source);
+            npc.swingHand(Hand.MAIN_HAND);
+            target.damage(source, damage);
+            npc.playSound(SoundEvents.ITEM_MACE_SMASH_GROUND, 1.0F, 1.0F);
+            npc.getWorld().syncWorldEvent(WorldEvents.SMASH_ATTACK, target.getSteppingPos(), 750);
+            npc.onLanding(); // A smash that lands breaks the fall
+            endLeap();
+        } else if (falling && npc.isOnGround()) {
+            endLeap(); // Missed
+        }
+    }
+
+    private void endLeap() {
+        leaping = false;
+        attackCooldown = MACE_COOLDOWN;
+    }
+
+    private boolean holdsMace() {
+        return npc.getMainHandStack().getItem() instanceof MaceItem;
     }
 
     private void mineBlock() {

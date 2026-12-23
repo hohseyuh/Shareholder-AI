@@ -1,6 +1,6 @@
 """Agent choice: a utility-based agent picks the possible goal with the highest expected utility."""
 
-from knowledge import DEFAULT_DPS, ENEMY_DPS
+from knowledge import DEFAULT_DPS, ENEMY_DPS, killTime
 
 # goal -> (utility if safe, utility if in danger). Only survival can beat an order from the player.
 UTILITIES = {
@@ -16,11 +16,12 @@ FIGHT_SAFE, FIGHT_SAFE_GUARD = 0.50, 0.95
 STICKINESS = 0.05  # small bonus for the current goal, so it does not flicker
 
 
-def winChance(health, armorPieces, damage, threats):
+def winChance(health, armorPieces, weapon, threats):
     """Compare how long the NPC survives with how long it needs to kill every threat."""
     if not threats:
         return 1.0
-    timeToKill = sum(threat["health"] for threat in threats) / damage * 0.75
+    # Each new enemy costs one more hit's wait
+    timeToKill = sum(killTime(weapon, threat["health"]) + weapon[1] for threat in threats)
     timeToDie = health * (1 + 0.15 * armorPieces) / sum(ENEMY_DPS.get(threat["type"], DEFAULT_DPS) for threat in threats)
     return timeToDie / (timeToDie + timeToKill)
 

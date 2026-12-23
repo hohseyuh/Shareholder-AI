@@ -145,8 +145,9 @@ public class NpcMeleeAttackGoal extends Goal {
     private void equipBestSword() {
         ItemStack mainHand = npc.getMainHandStack();
         
-        // If already holding a sword, no need to change
-        if (mainHand.getItem() instanceof net.minecraft.item.SwordItem) {
+        // If already holding a sword or mace, no need to change
+        if (mainHand.getItem() instanceof net.minecraft.item.SwordItem
+                || mainHand.getItem() instanceof net.minecraft.item.MaceItem) {
             return;
         }
         

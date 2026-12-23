@@ -46,6 +46,7 @@ public final class NpcSenses {
         senses.add("guardPost", post == null ? JsonNull.INSTANCE : pos(post.toBottomCenterPos()));
         senses.addProperty("rank", npc.getMinerClass().name());
         senses.addProperty("hand", hand.isEmpty() ? null : name(hand));
+        senses.addProperty("roomToLeap", npc.getWorld().isSpaceEmpty(npc, npc.getBoundingBox().stretch(0, 4, 0)));
         senses.add("action", npc.reportAction());
         senses.add("player", player == null ? JsonNull.INSTANCE : locate(npc, player));
 

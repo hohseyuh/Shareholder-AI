@@ -12,7 +12,7 @@ class IntentResolver:
             ("job guard", [r"guard(s|ing)?", r"protect(s|ing)?", r"fight(s|ing)?", r"attack(s|ing)?", r"watch(ing)?"]),
             ("follow", [r"follow(s|ing)?", r"come here", r"with me"]),
             ("stay", [r"stay(ing)?", r"stop", r"wait(ing)?"]),
-            ("unequip", [r"unequip", r"give (me )?(your |the )?(tool|pickaxe|sword)"]),
+            ("unequip", [r"unequip", r"give (me )?(your |the )?(tool|pickaxe|sword|mace|weapon)"]),
             ("give loot", [r"loot", r"items?", r"stash", r"inventory", r"drop(s|ping)?"]),
             ("promote", [r"promote"]),
             ("demote", [r"demote"]),

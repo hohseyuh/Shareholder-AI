@@ -91,7 +91,8 @@ public class PickupItemGoal extends Goal {
             // RULE 2: GUARD JOB (New!)
             else if (npc.getJob() == NpcJob.GUARD) {
                 // A. Swords
-                if (stack.getItem() instanceof net.minecraft.item.SwordItem) {
+                if (stack.getItem() instanceof net.minecraft.item.SwordItem
+                        && !(npc.getMainHandStack().getItem() instanceof net.minecraft.item.MaceItem)) {
                     // Grab if we have no sword, or this one is stronger (using MinerLevel logic as
                     // a proxy for tier)
                     ItemStack current = npc.getMainHandStack();

@@ -22,7 +22,7 @@ class World:
         self.brain = Brain()
         self.tick = 0
         self.npc = {"id": "a", "resync": True, "health": 20, "maxHealth": 20, "pos": [0, 0, 0], "recentlyHurt": False,
-                    "job": "NONE", "following": False, "guardPost": None, "rank": "JOURNEYMAN", "hand": None,
+                    "job": "NONE", "following": False, "guardPost": None, "rank": "JOURNEYMAN", "hand": None, "roomToLeap": True,
                     "inventory": [], "armor": [], "enemies": [], "ores": [], "items": [], "heard": [],
                     "player": {"pos": [2, 0, 0], "distance": 2}, "action": {"id": 0, "status": "done"}} | senses
 
@@ -123,6 +123,27 @@ class BrainTest(unittest.TestCase):
         world.step("guard here")
         reply = world.step(enemies=[entity(9, "zombie", [2, 0, 0])], health=17, recentlyHurt=True)
         self.assertEqual(reply["action"]["type"], "attack")
+
+    def testGuardPrefersTheMaceToAnIronSword(self):
+        world = World(hand="iron_sword", items=[item(5, "mace", [3, 0, 0])])
+        self.assertEqual(world.step("guard here")["action"]["what"], "mace")
+        reply = world.step(items=[], inventory=[{"slot": 0, "item": "mace"}])
+        self.assertEqual((reply["action"]["type"], reply["action"]["what"]), ("equip", "mace"))
+        swapped = world.step(hand="mace", inventory=[{"slot": 0, "item": "iron_sword"}])
+        self.assertEqual(swapped["action"]["type"], "wait")
+
+    def testSmashesOnlyWithAMaceAndRoomToLeap(self):
+        husk = entity(9, "husk", [6, 0, 0])
+        for hand, room, smash in (("mace", True, True), ("mace", False, False), ("iron_sword", True, False)):
+            with self.subTest(hand=hand, room=room):
+                world = World(hand=hand, roomToLeap=room)
+                world.step("guard here")
+                self.assertEqual(world.step(enemies=[husk])["action"]["smash"], smash)
+
+    def testMinerDrawsAWeaponToDefendItself(self):
+        world = World(job="MINER", hand="iron_pickaxe", inventory=[{"slot": 0, "item": "mace"}])
+        reply = world.step(enemies=[entity(9, "zombie", [3, 0, 0])], recentlyHurt=True, health=18)
+        self.assertEqual((reply["action"]["type"], reply["action"]["what"]), ("equip", "mace"))
 
     def testGivesUpOnUnreachableOre(self):
         other = {"pos": [6, 0, 0], "type": "coal_ore"}
