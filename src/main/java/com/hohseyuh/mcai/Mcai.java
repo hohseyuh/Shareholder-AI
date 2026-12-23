@@ -3,12 +3,17 @@ package com.hohseyuh.mcai;
 import com.hohseyuh.mcai.ai.NpcJob;
 import com.hohseyuh.mcai.entity.ModEntities;
 import com.hohseyuh.mcai.entity.custom.SimpleNpcEntity;
+import com.hohseyuh.mcai.mixin.MobEntityAccessor;
 import com.hohseyuh.mcai.network.BrainLink;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
+import net.minecraft.entity.ai.goal.ActiveTargetGoal;
+import net.minecraft.entity.mob.Angerable;
+import net.minecraft.entity.mob.HostileEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.util.math.Box;
@@ -30,7 +35,14 @@ public class Mcai implements ModInitializer {
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> brainLink.tick(server));
 
-        // 2. Chat Listener (Passes text to the shared handler)
+        // 2. Hostile mobs hunt NPCs too, after players. Neutral ones (endermen, zombified piglins) do not.
+        ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {
+            if (entity instanceof HostileEntity mob && !(mob instanceof Angerable))
+                ((MobEntityAccessor) mob).mcai$getTargetSelector()
+                        .add(3, new ActiveTargetGoal<>(mob, SimpleNpcEntity.class, true));
+        });
+
+        // 3. Chat Listener (Passes text to the shared handler)
         ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {
             if (sender == null)
                 return;

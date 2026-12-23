@@ -4,6 +4,7 @@
   "package": "com.hohseyuh.mcai.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "MobEntityAccessor",
     "PlayerAdvancementTrackerMixin"
   ],
   "injectors": {
