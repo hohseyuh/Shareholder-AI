@@ -104,6 +104,15 @@ class BrainTest(unittest.TestCase):
         self.assertEqual(world.step(enemies=[zombie | {"visible": False}])["action"]["type"], "moveAway")
         self.assertEqual(world.step(enemies=[], recentlyHurt=False)["action"]["type"], "mineBlock")
 
+    def testKeepsFleeingFromEnemiesJustOutOfRange(self):
+        world = World()
+        world.step("guard here")
+        husks = [entity(i, "husk", [15, 0, i]) for i in range(3)]
+        self.assertEqual(world.step(enemies=husks, health=6)["action"]["type"], "moveAway")
+        reply = world.step(enemies=[], pos=[-3, 0, 0])
+        self.assertEqual(reply["action"]["type"], "moveAway")
+        self.assertEqual(world.step(ticks=120)["action"]["type"], "wait")
+
     def testGuardFightsWhatItCanBeat(self):
         world = World(hand="iron_sword")
         world.step("guard here")

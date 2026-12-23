@@ -17,6 +17,7 @@ HEARING_RANGE = 15
 GUARD_RADIUS = 15
 LEASH = 16  # a miner that follows the player does not mine farther away than this
 THREAT_MEMORY = 5  # seconds an enemy is remembered after it goes out of sight
+OUT_OF_RANGE = 12  # an enemy last seen beyond this may still be there; a nearer one that vanished is dead
 GIVE_UP_TIME = 20  # seconds before an action is abandoned
 RETRY_AFTER = 30  # seconds before an abandoned target is tried again
 HAND = -1
@@ -34,7 +35,7 @@ class Memory:
     actionKey: tuple | None = None
     actionStart: float = 0
     abandoned: dict = field(default_factory=dict)  # target -> time it may be tried again
-    lastSeen: dict = field(default_factory=dict)  # enemy id -> time
+    lastSeen: dict = field(default_factory=dict)  # enemy id -> (time, enemy)
     knownItems: set = field(default_factory=set)
     ownDrops: set = field(default_factory=set)  # items it handed over and must not take back
     droppedUntil: float = 0
@@ -165,12 +166,15 @@ class Brain:
         def available(kind, target):
             return (kind, target) not in memory.abandoned
 
-        for enemy in npc["enemies"]:
-            if enemy["visible"]:
-                memory.lastSeen[enemy["entity"]] = now
-        threats = [enemy for enemy in npc["enemies"]
-                   if now - memory.lastSeen.get(enemy["entity"], -THREAT_MEMORY) < THREAT_MEMORY]
-        memory.lastSeen = {enemy["entity"]: memory.lastSeen[enemy["entity"]] for enemy in threats}
+        sensed = {enemy["entity"]: enemy for enemy in npc["enemies"]}
+        remembered = {}
+        for entity, (seen, enemy) in memory.lastSeen.items():
+            enemy = sensed.get(entity, enemy | {"distance": dist(npc["pos"], enemy["pos"])})
+            if now - seen < THREAT_MEMORY and (entity in sensed or enemy["distance"] > OUT_OF_RANGE):
+                remembered[entity] = (seen, enemy)
+        remembered |= {entity: (now, enemy) for entity, enemy in sensed.items() if enemy["visible"]}
+        memory.lastSeen = remembered
+        threats = [enemy for _, enemy in remembered.values()]
 
         itemIds = {item["entity"] for item in npc["items"]}
         if now < memory.droppedUntil:
@@ -192,7 +196,7 @@ class Brain:
 
         guarding = memory.job == "GUARD"
         anchor = memory.post or (player["pos"] if player else npc["pos"])  # a guard told to follow protects the player
-        enemiesToFight = [threat for threat in threats if available("attack", threat["entity"]) and (
+        enemiesToFight = [threat for threat in threats if threat["entity"] in sensed and available("attack", threat["entity"]) and (
             threat["distance"] < 5 or guarding and dist(threat["pos"], anchor) <= GUARD_RADIUS)]
         swordInHand = held is not None and kindOf(held) == "sword"
         gear = self.unwornGear(npc, memory.job, swordInHand)
