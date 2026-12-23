@@ -109,6 +109,8 @@ public class BrainActionGoal extends Goal {
     public void tick() {
         if (attackCooldown > 0)
             attackCooldown--;
+        if (!status.equals("running"))
+            return; // Minecraft may tick a goal once more after it has finished
         switch (type) {
             case "moveTo" -> moveTo();
             case "moveAway" -> moveAway();
