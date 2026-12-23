@@ -1,55 +1,60 @@
-from fastapi import FastAPI, UploadFile, File
-from speech_engine import SpeechEngine
-from intent_resolver import IntentResolver
-import queue
-import time
 import os
+import tempfile
+import threading
+
+from fastapi import Body, FastAPI, File, UploadFile
+
+from brain import Brain
 
 app = FastAPI()
-command_queue = queue.Queue()
+brain = Brain()
+brainLock = threading.Lock()
+speech = None
+speechError = "Whisper is still loading"
 
-# Initialize engines
-speech = SpeechEngine(model_size="base")
-resolver = IntentResolver()
+
+def loadSpeech():
+    """Load Whisper in the background, so the brain works at once and also without a microphone."""
+    global speech, speechError
+    try:
+        from speech_engine import SpeechEngine
+        speech = SpeechEngine(model_size="base")
+    except Exception as error:
+        speechError = f"Voice is off: {error}"
+        print(speechError)
+
+
+# These are plain functions, not async, so transcribing never holds up /think
+
+@app.post("/think")
+def think(world: dict = Body(...)):
+    with brainLock:
+        return brain.think(world)
+
 
 @app.post("/process_audio")
-async def process_audio(file: UploadFile = File(...)):
-    temp_path = f"temp_{time.time()}.wav"
-    
+def processAudio(file: UploadFile = File(...)):
+    if speech is None:
+        return {"status": "error", "message": speechError}
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as audio:
+        audio.write(file.file.read())
     try:
-        # 1. Save the uploaded audio
-        with open(temp_path, "wb") as f:
-            f.write(await file.read())
-        
-        # 2. Convert Audio to Text
-        raw_text = speech.transcribe(temp_path)
-        print(f"User said: {raw_text}")
-        
-        # 3. Resolve to Bot Command
-        command = resolver.resolve(raw_text)
-        
+        text = speech.transcribe(audio.name)
+        print(f"User said: {text}")
+        with brainLock:
+            command = brain.hearVoice(text)
         if command:
-            command_queue.put(command)
-            print(f"Executing: {command}")
             return {"status": "success", "command": command}
-        
         return {"status": "ignored", "reason": "No intent found"}
-
-    except Exception as e:
-        print(f"Error processing: {e}")
-        return {"status": "error", "message": str(e)}
+    except Exception as error:
+        print(f"Error processing: {error}")
+        return {"status": "error", "message": str(error)}
     finally:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+        os.remove(audio.name)
 
-@app.get("/get_command")
-def get_command():
-    try:
-        # Get the command and remove it from the mailbox
-        return {"command": command_queue.get_nowait()}
-    except queue.Empty:
-        return {"command": ""}
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    threading.Thread(target=loadSpeech, daemon=True).start()
+    uvicorn.run(app, host="127.0.0.1", port=8000, access_log=False)

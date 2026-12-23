@@ -1,0 +1,264 @@
+package com.hohseyuh.mcai.ai;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.hohseyuh.mcai.entity.custom.SimpleNpcEntity;
+import net.minecraft.block.BlockState;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.ai.NoPenaltyTargeting;
+import net.minecraft.entity.ai.goal.Goal;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.item.ArmorItem;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.Hand;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+
+import java.util.EnumSet;
+
+/**
+ * The body: carries out the one action the Python brain asked for and reports running, done or failed.
+ * It makes no choices of its own.
+ */
+public class BrainActionGoal extends Goal {
+    private static final double MINING_REACH_SQ = 20.25; // 4.5 blocks
+    private static final int ATTACK_COOLDOWN = 15;
+    private static final int STUCK_LIMIT = 40; // ticks standing still before giving up
+
+    private final SimpleNpcEntity npc;
+    private JsonObject action = new JsonObject();
+    private int id = 0;
+    private String type = "wait";
+    private String status = "done";
+
+    private int ticks;
+    private int stuckTicks;
+    private int attackCooldown;
+    private float breakingProgress;
+    private BlockPos crackedBlock;
+
+    public BrainActionGoal(SimpleNpcEntity npc) {
+        this.npc = npc;
+        this.setControls(EnumSet.of(Control.MOVE, Control.LOOK));
+    }
+
+    /** A known id only updates the details (a moving target); a new id starts a new action. */
+    public void setAction(JsonObject newAction) {
+        this.action = newAction;
+        int newId = newAction.get("id").getAsInt();
+        if (newId != this.id) {
+            reset();
+            this.id = newId;
+            this.type = newAction.get("type").getAsString();
+            this.status = "running";
+        }
+    }
+
+    public JsonObject report() {
+        JsonObject report = new JsonObject();
+        report.addProperty("id", id);
+        report.addProperty("status", status);
+        return report;
+    }
+
+    public boolean isWandering() {
+        return type.equals("wander");
+    }
+
+    @Override
+    public boolean canStart() {
+        return npc.isBrainConnected() && status.equals("running") && !type.equals("wander") && !type.equals("wait");
+    }
+
+    @Override
+    public boolean shouldContinue() {
+        return canStart();
+    }
+
+    @Override
+    public boolean shouldRunEveryTick() {
+        return true;
+    }
+
+    @Override
+    public void stop() {
+        reset();
+    }
+
+    private void reset() {
+        npc.getNavigation().stop();
+        npc.setMining(false);
+        if (crackedBlock != null)
+            npc.getWorld().setBlockBreakingInfo(npc.getId(), crackedBlock, -1);
+        crackedBlock = null;
+        breakingProgress = 0;
+        ticks = 0;
+        stuckTicks = 0;
+    }
+
+    private void finish(boolean success) {
+        status = success ? "done" : "failed";
+        reset();
+    }
+
+    @Override
+    public void tick() {
+        if (attackCooldown > 0)
+            attackCooldown--;
+        switch (type) {
+            case "moveTo" -> moveTo();
+            case "moveAway" -> moveAway();
+            case "attack" -> attack();
+            case "mineBlock" -> mineBlock();
+            case "pickUp" -> pickUp();
+            case "equip" -> equip(action.get("slot").getAsInt());
+            case "drop" -> drop(action.getAsJsonArray("slots"));
+            default -> finish(false);
+        }
+        ticks++;
+    }
+
+    // --- Actions ---
+
+    private void moveTo() {
+        Vec3d target = readPos();
+        if (npc.squaredDistanceTo(target) < 4.0)
+            finish(true);
+        else
+            walkTo(target, action.get("speed").getAsDouble());
+    }
+
+    private void moveAway() {
+        if (ticks % 20 != 0 && !npc.getNavigation().isIdle())
+            return;
+        Vec3d target = NoPenaltyTargeting.findFrom(npc, 16, 7, readPos());
+        if (target != null)
+            npc.getNavigation().startMovingTo(target.x, target.y, target.z, 1.5);
+    }
+
+    private void attack() {
+        Entity entity = npc.getWorld().getEntityById(action.get("entity").getAsInt());
+        if (!(entity instanceof LivingEntity target) || !target.isAlive()) {
+            finish(true);
+            return;
+        }
+        npc.getLookControl().lookAt(target, 30.0F, 30.0F);
+        float reach = npc.getWidth() * 2.5F + target.getWidth();
+        if (npc.squaredDistanceTo(target) > reach * reach) {
+            walkTo(target.getPos(), 1.4);
+            return;
+        }
+        npc.getNavigation().stop();
+        stuckTicks = 0;
+        if (attackCooldown == 0) {
+            attackCooldown = ATTACK_COOLDOWN;
+            npc.swingHand(Hand.MAIN_HAND);
+            npc.tryAttack(target);
+        }
+    }
+
+    private void mineBlock() {
+        Vec3d corner = readPos();
+        BlockPos pos = BlockPos.ofFloored(corner);
+        BlockState state = npc.getWorld().getBlockState(pos);
+        if (!OreTargeting.isOre(state)) {
+            finish(true); // Already gone
+            return;
+        }
+        Vec3d center = pos.toCenterPos();
+        npc.getLookControl().lookAt(center.x, center.y, center.z);
+        if (npc.squaredDistanceTo(center) > MINING_REACH_SQ) {
+            walkTo(center, 1.0);
+            return;
+        }
+        npc.getNavigation().stop();
+        npc.setMining(true);
+        crackedBlock = pos;
+        if (ticks % 6 == 0)
+            npc.swingHand(Hand.MAIN_HAND);
+        breakingProgress += npc.getMainHandStack().getMiningSpeedMultiplier(state)
+                / state.getHardness(npc.getWorld(), pos) / 30f;
+        npc.getWorld().setBlockBreakingInfo(npc.getId(), pos, (int) (breakingProgress * 10));
+        if (breakingProgress >= 1.0f) {
+            npc.getWorld().breakBlock(pos, true, npc);
+            finish(true);
+        }
+    }
+
+    private void pickUp() {
+        Entity entity = npc.getWorld().getEntityById(action.get("entity").getAsInt());
+        if (!(entity instanceof ItemEntity item) || !item.isAlive()) {
+            finish(false);
+            return;
+        }
+        if (npc.squaredDistanceTo(item) >= 4.0) {
+            walkTo(item.getPos(), 1.2);
+            return;
+        }
+        if (item.cannotPickup())
+            return; // Freshly dropped, wait a moment
+        int before = item.getStack().getCount();
+        ItemStack rest = npc.getInventory().addStack(item.getStack().copy());
+        npc.sendPickup(item, before - rest.getCount());
+        if (rest.isEmpty())
+            item.discard();
+        else
+            item.setStack(rest);
+        finish(rest.isEmpty());
+    }
+
+    private void equip(int slot) {
+        ItemStack stack = npc.getInventory().getStack(slot);
+        if (stack.isEmpty()) {
+            finish(false);
+            return;
+        }
+        EquipmentSlot target = stack.getItem() instanceof ArmorItem armor ? armor.getSlotType() : EquipmentSlot.MAINHAND;
+        npc.getInventory().setStack(slot, npc.getEquippedStack(target));
+        npc.equipStack(target, stack);
+        finish(true);
+    }
+
+    private void drop(JsonArray slots) {
+        PlayerEntity player = npc.getWorld().getClosestPlayer(npc, 16);
+        if (player == null) {
+            finish(false);
+            return;
+        }
+        npc.getLookControl().lookAt(player);
+        boolean dropped = false;
+        for (JsonElement element : slots) {
+            int slot = element.getAsInt(); // -1 is the hand
+            ItemStack stack = slot < 0 ? npc.getMainHandStack() : npc.getInventory().getStack(slot);
+            if (stack.isEmpty())
+                continue;
+            npc.dropItemToPlayer(player, stack);
+            if (slot < 0)
+                npc.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+            else
+                npc.getInventory().setStack(slot, ItemStack.EMPTY);
+            dropped = true;
+        }
+        npc.sendMessage(dropped ? "Here you go." : "I have nothing for you.");
+        finish(true);
+    }
+
+    // --- Helpers ---
+
+    private void walkTo(Vec3d target, double speed) {
+        if (ticks % 10 == 0)
+            npc.getNavigation().startMovingTo(target.x, target.y, target.z, speed);
+        stuckTicks = npc.getNavigation().isIdle() ? stuckTicks + 1 : 0;
+        if (stuckTicks > STUCK_LIMIT)
+            finish(false);
+    }
+
+    private Vec3d readPos() {
+        JsonArray pos = action.getAsJsonArray("pos");
+        return new Vec3d(pos.get(0).getAsDouble(), pos.get(1).getAsDouble(), pos.get(2).getAsDouble());
+    }
+}

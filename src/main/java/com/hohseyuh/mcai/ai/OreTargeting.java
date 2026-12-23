@@ -14,6 +14,9 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class OreTargeting {
 
     // Define Base Values for Ores (Heuristics)
@@ -127,7 +130,18 @@ public class OreTargeting {
         return VALUE_DEFAULT;
     }
 
-    private static boolean isOre(BlockState state) {
+    /** Every ore the NPC can see, whether or not it can be mined. */
+    public static List<BlockPos> findVisibleOres(SimpleNpcEntity npc, int radius) {
+        List<BlockPos> ores = new ArrayList<>();
+        BlockPos center = npc.getBlockPos();
+        for (BlockPos pos : BlockPos.iterateOutwards(center, radius, radius, radius)) {
+            if (isOre(npc.getWorld().getBlockState(pos)) && canSeeBlock(npc, pos))
+                ores.add(pos.toImmutable());
+        }
+        return ores;
+    }
+
+    public static boolean isOre(BlockState state) {
         return state.isIn(BlockTags.COAL_ORES) || state.isIn(BlockTags.IRON_ORES)
                 || state.isIn(BlockTags.DIAMOND_ORES) || state.isIn(BlockTags.GOLD_ORES)
                 || state.isIn(BlockTags.REDSTONE_ORES) || state.isIn(BlockTags.LAPIS_ORES)

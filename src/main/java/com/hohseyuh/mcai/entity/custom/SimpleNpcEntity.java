@@ -1,5 +1,8 @@
 package com.hohseyuh.mcai.entity.custom;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.hohseyuh.mcai.Mcai;
 import com.hohseyuh.mcai.ai.*;
 import net.minecraft.block.BlockState;
 import net.minecraft.entity.EntityType;
@@ -20,6 +23,9 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
+import java.util.ArrayList;
+import java.util.List;
+
 @SuppressWarnings("unused")
 public class SimpleNpcEntity extends PathAwareEntity {
 
@@ -38,6 +44,16 @@ public class SimpleNpcEntity extends PathAwareEntity {
     private String queuedMessage;
     private int messageDelayTimer = 0;
     private PlayerEntity dropTargetPlayer; // For "give loot" command
+
+    // Python brain. brainGoal is set by initGoals, which runs inside the super constructor.
+    private static final int BRAIN_TIMEOUT = 60; // ticks without an answer before the Java goals take over
+    private static final int ORE_SCAN_INTERVAL = 20;
+    private BrainActionGoal brainGoal;
+    private int lastThought = -1;
+    private String reason = "";
+    private final List<String> heard = new ArrayList<>();
+    private List<BlockPos> visibleOres = List.of();
+    private int nextOreScan = 0;
 
     // Inventory
     private final SimpleInventory inventory = new SimpleInventory(27);
@@ -59,27 +75,106 @@ public class SimpleNpcEntity extends PathAwareEntity {
     protected void initGoals() {
         this.goalSelector.add(0, new SwimGoal(this));
 
+        // The Python brain decides while it is connected
+        this.brainGoal = new BrainActionGoal(this);
+        this.goalSelector.add(1, this.brainGoal);
+
+        // Everything below, except looking around, is the fallback for when it is not
+
         // Priority 1: SMART DANGER AVOIDANCE (doesn't trigger during Guard combat)
-        this.goalSelector.add(1, new GuardEscapeDangerGoal(this, 1.5));
+        this.goalSelector.add(1, fallback(new GuardEscapeDangerGoal(this, 1.5)));
 
         // Priority 2: COMBAT & SCAVENGING
-        this.goalSelector.add(2, new NpcMeleeAttackGoal(this, 1.2, false));
-        this.goalSelector.add(2, new PickupItemGoal(this));
+        this.goalSelector.add(2, fallback(new NpcMeleeAttackGoal(this, 1.2, false)));
+        this.goalSelector.add(2, fallback(new PickupItemGoal(this)));
 
         // Priority 3: JOBS
-        this.goalSelector.add(3, new MiningGoal(this));
-        this.goalSelector.add(3, new GuardPatrolGoal(this, 1.0, 10.0f));
+        this.goalSelector.add(3, fallback(new MiningGoal(this)));
+        this.goalSelector.add(3, fallback(new GuardPatrolGoal(this, 1.0, 10.0f)));
 
         // Priority 4: FOLLOW
-        this.goalSelector.add(4, new FollowPlayerGoal(this, 1.0, 3.0f, 6.0f));
+        this.goalSelector.add(4, fallback(new FollowPlayerGoal(this, 1.0, 3.0f, 6.0f)));
 
         // Priority 5: IDLE
-        this.goalSelector.add(5, new WanderAroundFarGoal(this, 1.0));
+        this.goalSelector.add(5, new FallbackGoal(new WanderAroundFarGoal(this, 1.0),
+                () -> !this.isBrainConnected() || this.brainGoal.isWandering()));
         this.goalSelector.add(6, new LookAtEntityGoal(this, PlayerEntity.class, 8.0f));
         this.goalSelector.add(7, new LookAroundGoal(this));
 
         // TARGET SELECTOR
-        this.targetSelector.add(1, new GuardTargetGoal(this, 15.0f, 20));
+        this.targetSelector.add(1, fallback(new GuardTargetGoal(this, 15.0f, 20)));
+    }
+
+    private Goal fallback(Goal goal) {
+        return new FallbackGoal(goal, () -> !this.isBrainConnected());
+    }
+
+    // =============================================================
+    // 1B. PYTHON BRAIN
+    // =============================================================
+    public boolean isBrainConnected() {
+        return lastThought >= 0 && this.age - lastThought <= BRAIN_TIMEOUT;
+    }
+
+    public void applyThought(JsonObject thought) {
+        JsonObject orders = thought.getAsJsonObject("orders");
+        this.brainGoal.setAction(thought.getAsJsonObject("action"));
+        this.reason = thought.get("reason").getAsString();
+        thought.getAsJsonArray("say").forEach(line -> this.sendMessage(line.getAsString()));
+        for (JsonElement command : thought.getAsJsonArray("commands")) {
+            if (command.getAsString().equals("promote"))
+                promote();
+            else if (command.getAsString().equals("demote"))
+                demote();
+        }
+
+        // Remember the orders, so the Java goals can carry on if the brain goes away
+        this.currentJob = NpcJob.valueOf(orders.get("job").getAsString());
+        this.followTarget = orders.get("following").getAsBoolean() ? this.getWorld().getClosestPlayer(this, 64) : null;
+        JsonElement post = orders.get("guardPost");
+        this.guardPost = post.isJsonNull() ? null
+                : BlockPos.ofFloored(post.getAsJsonArray().get(0).getAsDouble(),
+                        post.getAsJsonArray().get(1).getAsDouble(), post.getAsJsonArray().get(2).getAsDouble());
+        this.isRequestingTool = false;
+        this.dropTargetPlayer = null;
+        this.lastThought = this.age;
+    }
+
+    public JsonObject reportAction() {
+        return this.brainGoal.report();
+    }
+
+    public String getReason() {
+        return isBrainConnected() ? reason : "Brain offline, using Java behaviour (" + currentJob.name() + ")";
+    }
+
+    /** Words said near the NPC, kept until the brain has received them. */
+    public void hear(String words) {
+        this.heard.add(words);
+    }
+
+    public List<String> takeHeard() {
+        List<String> words = new ArrayList<>(this.heard);
+        this.heard.clear();
+        return words;
+    }
+
+    public void hearAgain(List<String> words) {
+        this.heard.addAll(0, words);
+    }
+
+    public List<BlockPos> getVisibleOres() {
+        if (this.age >= nextOreScan) {
+            visibleOres = OreTargeting.findVisibleOres(this, 8);
+            nextOreScan = this.age + ORE_SCAN_INTERVAL;
+        }
+        return visibleOres;
+    }
+
+    @Override
+    public boolean canPickUpLoot() {
+        // The brain chooses what to pick up
+        return super.canPickUpLoot() && !isBrainConnected();
     }
 
     // =============================================================
@@ -101,6 +196,13 @@ public class SimpleNpcEntity extends PathAwareEntity {
         }
 
         validateFollowTarget();
+        if (isBrainConnected())
+            return;
+
+        // Orders the brain never received
+        PlayerEntity speaker = heard.isEmpty() ? null : this.getWorld().getClosestPlayer(this, 64);
+        for (String words : takeHeard())
+            Mcai.javaCommand(List.of(this), speaker, words);
 
         // B. High Priority Overrides (Commands)
         if (dropTargetPlayer != null) {
@@ -152,7 +254,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
             for (int i = 0; i < this.inventory.size(); i++) {
                 ItemStack stack = this.inventory.getStack(i);
                 if (!stack.isEmpty()) {
-                    dropItemToPlayer(stack);
+                    dropItemToPlayer(dropTargetPlayer, stack);
                     this.inventory.setStack(i, ItemStack.EMPTY);
                     droppedSomething = true;
                 }
@@ -161,7 +263,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
             // 2. Drop Hand Item (Only if explicitly unequip command, logic simplified here)
             if (!droppedSomething && !this.getMainHandStack().isEmpty()) {
                 ItemStack hand = this.getMainHandStack();
-                dropItemToPlayer(hand);
+                dropItemToPlayer(dropTargetPlayer, hand);
                 this.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
                 this.sendMessage("Here is my " + hand.getName().getString());
             } else {
@@ -172,10 +274,10 @@ public class SimpleNpcEntity extends PathAwareEntity {
         }
     }
 
-    private void dropItemToPlayer(ItemStack stack) {
+    public void dropItemToPlayer(PlayerEntity player, ItemStack stack) {
         ItemEntity droppedItem = new ItemEntity(getWorld(), getX(), getEyeY() - 0.3, getZ(), stack);
         droppedItem.setPickupDelay(40);
-        Vec3d vec = dropTargetPlayer.getEyePos().subtract(this.getPos()).normalize().multiply(0.3);
+        Vec3d vec = player.getEyePos().subtract(this.getPos()).normalize().multiply(0.3);
         droppedItem.setVelocity(vec);
         getWorld().spawnEntity(droppedItem);
     }

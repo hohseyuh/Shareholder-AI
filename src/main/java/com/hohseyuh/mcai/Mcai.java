@@ -3,11 +3,13 @@ package com.hohseyuh.mcai;
 import com.hohseyuh.mcai.ai.NpcJob;
 import com.hohseyuh.mcai.entity.ModEntities;
 import com.hohseyuh.mcai.entity.custom.SimpleNpcEntity;
-import com.hohseyuh.mcai.network.VoiceManager;
+import com.hohseyuh.mcai.network.BrainLink;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.util.math.Box;
 
@@ -15,28 +17,20 @@ import java.util.List;
 
 public class Mcai implements ModInitializer {
     public static final String MOD_ID = "mcai";
-    private static VoiceManager voiceManager;
+    private static BrainLink brainLink;
 
     @Override
     public void onInitialize() {
         ModEntities.registerModEntities();
         FabricDefaultAttributeRegistry.register(ModEntities.SIMPLE_NPC, SimpleNpcEntity.createNpcAttributes());
 
-        // 1. Initialize Voice Manager when Server Starts
+        // 1. Connect to the Python brain. Voice orders reach the brain directly.
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
-            // Adjust the URL to match your Python API
-            voiceManager = new VoiceManager(server);
-            voiceManager.start();
-            System.out.println("Mcai Voice Manager Started!");
+            brainLink = new BrainLink();
         });
+        ServerTickEvents.END_SERVER_TICK.register(server -> brainLink.tick(server));
 
-        // 2. Cleanup when Server Stops
-        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
-            if (voiceManager != null)
-                voiceManager.stop();
-        });
-
-        // 3. Chat Listener (Passes text to the shared handler)
+        // 2. Chat Listener (Passes text to the shared handler)
         ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {
             if (sender == null)
                 return;
@@ -48,8 +42,7 @@ public class Mcai implements ModInitializer {
     }
 
     /**
-     * CENTRAL COMMAND PROCESSOR
-     * Both Chat and Voice call this method.
+     * Chat goes to the Python brain. NPCs without a brain use the Java keywords.
      */
     public static void handleCommand(ServerPlayerEntity sender, String rawCommand) {
         if (sender == null || rawCommand == null || rawCommand.isEmpty())
@@ -58,7 +51,16 @@ public class Mcai implements ModInitializer {
         Box box = sender.getBoundingBox().expand(15.0); // 15 Block Radius
         List<SimpleNpcEntity> npcs = sender.getWorld().getEntitiesByClass(SimpleNpcEntity.class, box, e -> true);
 
-        if (npcs.isEmpty())
+        for (SimpleNpcEntity npc : npcs) {
+            if (npc.isBrainConnected())
+                npc.hear(rawCommand);
+        }
+        npcs.removeIf(SimpleNpcEntity::isBrainConnected);
+        javaCommand(npcs, sender, rawCommand);
+    }
+
+    public static void javaCommand(List<SimpleNpcEntity> npcs, PlayerEntity sender, String rawCommand) {
+        if (npcs.isEmpty() || sender == null)
             return;
 
         String lower = rawCommand.toLowerCase().trim();
