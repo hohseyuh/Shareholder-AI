@@ -8,7 +8,7 @@ from math import dist
 
 from danger import dangerProbability, observe
 from intent_resolver import IntentResolver
-from knowledge import RANKS, armorSlot, isWeapon, killTime, kindOf, oreInfo, tierOf, weaponStats
+from knowledge import LEAP_HEIGHT, RANKS, SMASH_DAMAGE, WIND_LEAP_HEIGHT, armorSlot, isWeapon, killTime, kindOf, oreInfo, tierOf, weaponStats
 from planner import planMining
 from rules import forwardChain
 from utility import expectedUtilities, winChance
@@ -226,7 +226,7 @@ class Brain:
         return {
             "facts": facts, "threats": threats, "enemiesToFight": enemiesToFight, "ores": ores, "heldTier": heldTier,
             "bagPickaxes": bagPickaxes, "groundPickaxes": groundPickaxes, "wanted": wanted, "gear": gear,
-            "place": place, "betterWeapon": betterWeapon, "weapon": weaponStats(held, npc["roomToLeap"]),
+            "place": place, "betterWeapon": betterWeapon, "weapon": weaponStats(held, npc["headroom"] >= LEAP_HEIGHT),
         }
 
     def betterWeapon(self, npc):
@@ -256,6 +256,8 @@ class Brain:
         if job == "MINER":
             return kind == "loot"  # pickaxes are the planner's business
         if job == "GUARD":
+            if kind == "windCharge":
+                return True
             if isWeapon(item):
                 return self.isBetter(item, npc["hand"])
             return kind == "armor" and armorSlot(item) not in npc["armor"]
@@ -272,7 +274,12 @@ class Brain:
         if goal == "fight":
             target = min(view["enemiesToFight"], key=lambda threat: threat["distance"])
             attack = {"type": "attack", "entity": target["entity"], "what": target["type"],
-                      "smash": npc["hand"] == "mace" and npc["roomToLeap"]}
+                      "smash": npc["hand"] == "mace" and npc["headroom"] >= LEAP_HEIGHT}
+            charge = next((entry for entry in npc["inventory"] if kindOf(entry["item"]) == "windCharge"), None)
+            # Wind charges are limited: save them for an enemy a plain smash can't kill, or for a group
+            worthIt = target["health"] > SMASH_DAMAGE or len(view["threats"]) > 1
+            if attack["smash"] and charge and worthIt and npc["headroom"] >= WIND_LEAP_HEIGHT:
+                attack["windSlot"] = charge["slot"]
             if view["betterWeapon"]:
                 return [{"type": "equip", "slot": view["betterWeapon"]["slot"], "what": view["betterWeapon"]["item"]}, attack]
             return [attack]
@@ -315,7 +322,7 @@ class Brain:
 
     def explain(self, goal, steps, danger, npc, scores):
         step = steps[0]
-        doing = " ".join(filter(None, ("smash" if step.get("smash") else step["type"], step.get("what"))))
+        doing = " ".join(filter(None, ("wind smash" if "windSlot" in step else "smash" if step.get("smash") else step["type"], step.get("what"))))
         plan = f" (step 1 of {len(steps)})" if len(steps) > 1 else ""
         others = sorted((name for name in scores if name != goal), key=scores.get, reverse=True)[:2]
         rest = "".join(f", {name} {scores[name]:.2f}" for name in others)

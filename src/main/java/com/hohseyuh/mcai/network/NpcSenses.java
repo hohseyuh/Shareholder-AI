@@ -9,6 +9,7 @@ import net.minecraft.block.BlockState;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.mob.Angerable;
 import net.minecraft.entity.mob.HostileEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
@@ -23,6 +24,7 @@ public final class NpcSenses {
     private static final double ENEMY_RANGE = 16.0;
     private static final double ITEM_RANGE = 10.0;
     private static final double PLAYER_RANGE = 64.0;
+    private static final int MAX_HEADROOM = 12;
     private static final EquipmentSlot[] ARMOR = { EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS,
             EquipmentSlot.FEET };
 
@@ -46,7 +48,7 @@ public final class NpcSenses {
         senses.add("guardPost", post == null ? JsonNull.INSTANCE : pos(post.toBottomCenterPos()));
         senses.addProperty("rank", npc.getMinerClass().name());
         senses.addProperty("hand", hand.isEmpty() ? null : name(hand));
-        senses.addProperty("roomToLeap", npc.getWorld().isSpaceEmpty(npc, npc.getBoundingBox().stretch(0, 4, 0)));
+        senses.addProperty("headroom", headroom(npc));
         senses.add("action", npc.reportAction());
         senses.add("player", player == null ? JsonNull.INSTANCE : locate(npc, player));
 
@@ -76,6 +78,8 @@ public final class NpcSenses {
         JsonArray enemies = new JsonArray();
         for (HostileEntity enemy : npc.getWorld().getEntitiesByClass(HostileEntity.class,
                 npc.getBoundingBox().expand(ENEMY_RANGE), Entity::isAlive)) {
+            if (enemy instanceof Angerable && enemy.getTarget() == null)
+                continue; // A calm enderman or zombified piglin
             JsonObject entry = locate(npc, enemy);
             entry.addProperty("type", Registries.ENTITY_TYPE.getId(enemy.getType()).getPath());
             entry.addProperty("health", enemy.getHealth());
@@ -105,6 +109,15 @@ public final class NpcSenses {
         }
         senses.add("ores", ores);
         return senses;
+    }
+
+    /** Free blocks above the NPC, so the brain knows how high it can leap. */
+    private static int headroom(SimpleNpcEntity npc) {
+        int blocks = 0;
+        while (blocks < MAX_HEADROOM
+                && npc.getWorld().isSpaceEmpty(npc, npc.getBoundingBox().offset(0, blocks + 1, 0)))
+            blocks++;
+        return blocks;
     }
 
     private static JsonObject locate(SimpleNpcEntity npc, Entity entity) {

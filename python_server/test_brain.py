@@ -22,7 +22,7 @@ class World:
         self.brain = Brain()
         self.tick = 0
         self.npc = {"id": "a", "resync": True, "health": 20, "maxHealth": 20, "pos": [0, 0, 0], "recentlyHurt": False,
-                    "job": "NONE", "following": False, "guardPost": None, "rank": "JOURNEYMAN", "hand": None, "roomToLeap": True,
+                    "job": "NONE", "following": False, "guardPost": None, "rank": "JOURNEYMAN", "hand": None, "headroom": 12,
                     "inventory": [], "armor": [], "enemies": [], "ores": [], "items": [], "heard": [],
                     "player": {"pos": [2, 0, 0], "distance": 2}, "action": {"id": 0, "status": "done"}} | senses
 
@@ -134,11 +134,22 @@ class BrainTest(unittest.TestCase):
 
     def testSmashesOnlyWithAMaceAndRoomToLeap(self):
         husk = entity(9, "husk", [6, 0, 0])
-        for hand, room, smash in (("mace", True, True), ("mace", False, False), ("iron_sword", True, False)):
+        for hand, room, smash in (("mace", 4, True), ("mace", 3, False), ("iron_sword", 12, False)):
             with self.subTest(hand=hand, room=room):
-                world = World(hand=hand, roomToLeap=room)
+                world = World(hand=hand, headroom=room)
                 world.step("guard here")
                 self.assertEqual(world.step(enemies=[husk])["action"]["smash"], smash)
+
+    def testSavesWindChargesForHardFights(self):
+        zombie = entity(9, "zombie", [6, 0, 0])
+        strong = entity(8, "vindicator", [6, 0, 0], health=24)
+        cases = (([zombie], 12, False), ([zombie, entity(7, "zombie", [7, 0, 0])], 12, True), ([strong], 12, True),
+                 ([strong], 6, False))
+        for enemies, room, used in cases:
+            with self.subTest(enemies=len(enemies), room=room):
+                world = World(hand="mace", headroom=room, inventory=[{"slot": 3, "item": "wind_charge"}])
+                world.step("guard here")
+                self.assertEqual("windSlot" in world.step(enemies=enemies)["action"], used)
 
     def testMinerDrawsAWeaponToDefendItself(self):
         world = World(job="MINER", hand="iron_pickaxe", inventory=[{"slot": 0, "item": "mace"}])

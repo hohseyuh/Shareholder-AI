@@ -15,6 +15,7 @@ SWORD_SECONDS, MACE_SECONDS = 0.75, 1.65  # between hits
 FIST = (3, SWORD_SECONDS)
 LEAP_SECONDS = 1.0
 SMASH_DAMAGE = 20  # mace damage after a 3 block fall
+LEAP_HEIGHT, WIND_LEAP_HEIGHT = 4, 10  # free blocks needed overhead
 TYPICAL_HEALTH = 20  # what a weapon is judged against
 ARMOR_SLOTS = {"helmet": "head", "chestplate": "chest", "leggings": "legs", "boots": "feet"}
 LOOT_WORDS = ("raw_", "_ore", "diamond", "emerald", "ancient", "scrap", "ingot", "coal", "redstone",
@@ -40,6 +41,8 @@ def kindOf(item):
         return "sword"
     if item == "mace":
         return "mace"
+    if item == "wind_charge":
+        return "windCharge"
     if item.split("_")[-1] in ARMOR_SLOTS:
         return "armor"
     if any(word in item for word in LOOT_WORDS):

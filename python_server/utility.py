@@ -13,7 +13,7 @@ UTILITIES = {
     "idle": (0.20, 0.00),
 }
 FIGHT_SAFE, FIGHT_SAFE_GUARD = 0.50, 0.95
-STICKINESS = 0.05  # small bonus for the current goal, so it does not flicker
+STICKINESS = 0.10  # small bonus for the current goal, so it does not flicker
 
 
 def winChance(health, armorPieces, weapon, threats):

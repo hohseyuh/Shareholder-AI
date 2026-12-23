@@ -14,8 +14,10 @@ import net.minecraft.entity.ai.goal.Goal;
 import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.projectile.WindChargeEntity;
 import net.minecraft.item.ArmorItem;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.item.MaceItem;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.util.Hand;
@@ -34,6 +36,7 @@ public class BrainActionGoal extends Goal {
     private static final int ATTACK_COOLDOWN = 15;
     private static final int MACE_COOLDOWN = 33; // the mace swings slowly
     private static final double LEAP_SPEED = 0.8; // about 4 blocks high
+    private static final double JUMP_SPEED = 0.42;
     private static final double LEAP_RANGE_SQ = 16.0;
     private static final int STUCK_LIMIT = 40; // ticks standing still before giving up
 
@@ -57,8 +60,10 @@ public class BrainActionGoal extends Goal {
 
     /** A known id only updates the details (a moving target); a new id starts a new action. */
     public void setAction(JsonObject newAction) {
-        this.action = newAction;
         int newId = newAction.get("id").getAsInt();
+        if (leaping && newId != this.id)
+            return; // There is no turning back in the air. The brain asks again after the landing.
+        this.action = newAction;
         if (newId != this.id) {
             reset();
             this.id = newId;
@@ -167,7 +172,8 @@ public class BrainActionGoal extends Goal {
                 && npc.squaredDistanceTo(target) < LEAP_RANGE_SQ) {
             leaping = true;
             npc.getNavigation().stop();
-            npc.setVelocity(0, LEAP_SPEED, 0);
+            boolean windLaunch = action.has("windSlot") && throwWindChargeDown(action.get("windSlot").getAsInt());
+            npc.setVelocity(0, windLaunch ? JUMP_SPEED : LEAP_SPEED, 0);
             npc.velocityDirty = true;
             return;
         }
@@ -209,6 +215,22 @@ public class BrainActionGoal extends Goal {
         } else if (falling && npc.isOnGround()) {
             endLeap(); // Missed
         }
+    }
+
+    /** The burst under its feet throws the NPC up, as it does for a player who jumps and throws one down. */
+    private boolean throwWindChargeDown(int slot) {
+        ItemStack stack = npc.getInventory().getStack(slot);
+        if (!stack.isOf(Items.WIND_CHARGE))
+            return false;
+        stack.decrement(1);
+        WindChargeEntity charge = new WindChargeEntity(npc.getWorld(), npc.getX(), npc.getY() + 0.6, npc.getZ(),
+                new Vec3d(0, -1, 0));
+        charge.setOwner(npc);
+        charge.setVelocity(0, -1.5, 0);
+        npc.getWorld().spawnEntity(charge);
+        npc.swingHand(Hand.MAIN_HAND);
+        npc.playSound(SoundEvents.ENTITY_WIND_CHARGE_THROW, 0.5F, 1.0F);
+        return true;
     }
 
     private void endLeap() {
