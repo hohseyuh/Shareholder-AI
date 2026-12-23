@@ -1,0 +1,308 @@
+"""The NPC's brain. Every cycle: sense -> believe -> reason -> choose a goal -> plan -> one action.
+
+The Java body only reports senses and carries out the action it is given.
+"""
+
+from dataclasses import dataclass, field
+from math import dist
+
+from danger import dangerProbability, observe
+from intent_resolver import IntentResolver
+from knowledge import RANKS, SWORD_DAMAGE, armorSlot, kindOf, oreInfo, tierOf
+from planner import planMining
+from rules import forwardChain
+from utility import expectedUtilities, winChance
+
+HEARING_RANGE = 15
+GUARD_RADIUS = 15
+LEASH = 16  # a miner that follows the player does not mine farther away than this
+THREAT_MEMORY = 5  # seconds an enemy is remembered after it goes out of sight
+GIVE_UP_TIME = 20  # seconds before an action is abandoned
+RETRY_AFTER = 30  # seconds before an abandoned target is tried again
+HAND = -1
+
+
+@dataclass
+class Memory:
+    job: str = "NONE"
+    following: bool = False
+    post: list | None = None  # where a guard stands
+    place: list | None = None  # where the NPC was told to stay
+    errand: str | None = None  # "loot" or "tool"
+    goal: str = "idle"
+    actionId: int = 0
+    actionKey: tuple | None = None
+    actionStart: float = 0
+    abandoned: dict = field(default_factory=dict)  # target -> time it may be tried again
+    lastSeen: dict = field(default_factory=dict)  # enemy id -> time
+    knownItems: set = field(default_factory=set)
+    ownDrops: set = field(default_factory=set)  # items it handed over and must not take back
+    droppedUntil: float = 0
+    complaint: str | None = None
+
+
+class Brain:
+    def __init__(self):
+        self.resolver = IntentResolver()
+        self.memories = {}
+        self.voiceOrders = []
+
+    def hearVoice(self, text):
+        """Queue a spoken order for every NPC near the player. Returns the command understood, if any."""
+        command = self.resolver.resolve(text)
+        if command:
+            self.voiceOrders.append(command)
+        return command
+
+    def think(self, world):
+        voice, self.voiceOrders = self.voiceOrders, []
+        return {npc["id"]: self.thinkFor(npc, world, voice) for npc in world["npcs"]}
+
+    def thinkFor(self, npc, world, voice):
+        now = world["tick"] / 20
+        if npc["resync"] or npc["id"] not in self.memories:
+            # The body kept the orders while the brain was away
+            place = npc["guardPost"] if npc["job"] == "GUARD" else None
+            self.memories[npc["id"]] = Memory(job=npc["job"], following=npc["following"], post=place,
+                                              actionId=npc["action"]["id"])
+        memory = self.memories[npc["id"]]
+        says, commands = [], []
+
+        self.handleOutcome(memory, npc, now)
+        player = npc["player"]
+        orders = [self.resolver.resolve(text) for text in npc["heard"]]
+        if player and player["distance"] <= HEARING_RANGE:
+            orders += voice
+        for order in filter(None, orders):
+            self.obey(order, memory, npc, says, commands)
+
+        view = self.perceive(memory, npc, now)
+        evidence = observe(npc["health"], npc["maxHealth"], view["threats"], npc["recentlyHurt"], world["night"])
+        danger = dangerProbability(evidence)
+        known = forwardChain(view["facts"])
+        self.complain(memory, known, says)
+
+        goals = [goal for goal in ("flee", "fight", "deliver", "collect", "mine", "follow", "return")
+                 if "can" + goal.capitalize() in known] + ["idle"]
+        win = winChance(npc["health"], len(npc["armor"]), view["damage"], view["threats"])
+        scores = expectedUtilities(goals, danger, win, memory.job == "GUARD", memory.goal)
+
+        ranked = sorted(scores, key=scores.get, reverse=True)
+        for goal in ranked:
+            steps = self.stepsFor(goal, memory, npc, view)
+            if steps:
+                break
+        if goal != memory.goal:
+            if goal == "flee":
+                says.append(f"Too dangerous ({danger:.0%}), I'm getting out of here!")
+            elif memory.goal == "flee":
+                says.append("Safe again.")
+        memory.goal = goal
+
+        return {
+            "action": self.issue(memory, steps[0], now),
+            "reason": self.explain(goal, steps, danger, npc, scores),
+            "say": says,
+            "commands": commands,
+            "orders": {"job": memory.job, "following": memory.following, "guardPost": memory.post},
+        }
+
+    # --- Orders ---
+
+    def obey(self, order, memory, npc, says, commands):
+        here = npc["pos"]
+        if order == "follow":
+            memory.following, memory.place, memory.post = True, None, None
+            says.append("Following you!")
+        elif order == "stay":
+            memory.job, memory.following, memory.post, memory.errand = "NONE", False, None, None
+            memory.place = here
+            says.append("Staying here.")
+        elif order == "job miner":
+            memory.job, memory.place, memory.post, memory.complaint = "MINER", None, None, None
+            says.append("I'll mine.")
+        elif order == "job guard":
+            memory.job, memory.following, memory.place, memory.post = "GUARD", False, None, here
+            says.append("I will guard this spot.")
+        elif order == "job none":
+            memory.job, memory.following, memory.place, memory.post = "NONE", False, None, None
+            says.append("Taking a break.")
+        elif order == "give loot":
+            memory.errand = "loot"
+        elif order == "unequip":
+            memory.errand = "tool"
+        elif order in ("promote", "demote"):
+            commands.append(order)
+            memory.complaint = None
+
+    def complain(self, memory, known, says):
+        complaint = next((name for name in ("blockedNoPickaxe", "blockedNoOre") if name in known), None)
+        if complaint and complaint != memory.complaint:
+            says.append({"blockedNoPickaxe": "I can't mine: I have no pickaxe I'm allowed to use.",
+                         "blockedNoOre": "I don't see any ore I can mine here."}[complaint])
+        memory.complaint = complaint
+
+    # --- Senses ---
+
+    def handleOutcome(self, memory, npc, now):
+        outcome = npc["action"]
+        if memory.actionKey is None or outcome["id"] != memory.actionId:
+            return
+        kind = memory.actionKey[0]
+        timedOut = kind in ("mineBlock", "pickUp", "attack") and now - memory.actionStart > GIVE_UP_TIME
+        if outcome["status"] == "failed" or timedOut:
+            memory.abandoned[memory.actionKey] = now + RETRY_AFTER
+            memory.actionKey = None
+        elif outcome["status"] == "done":
+            if kind == "drop":
+                memory.errand = None
+                memory.droppedUntil = now + 3
+            memory.actionKey = None
+
+    def perceive(self, memory, npc, now):
+        memory.abandoned = {key: until for key, until in memory.abandoned.items() if until > now}
+
+        def available(kind, target):
+            return (kind, target) not in memory.abandoned
+
+        for enemy in npc["enemies"]:
+            if enemy["visible"]:
+                memory.lastSeen[enemy["entity"]] = now
+        threats = [enemy for enemy in npc["enemies"]
+                   if now - memory.lastSeen.get(enemy["entity"], -THREAT_MEMORY) < THREAT_MEMORY]
+        memory.lastSeen = {enemy["entity"]: memory.lastSeen[enemy["entity"]] for enemy in threats}
+
+        itemIds = {item["entity"] for item in npc["items"]}
+        if now < memory.droppedUntil:
+            memory.ownDrops |= itemIds - memory.knownItems
+        memory.knownItems = itemIds
+        memory.ownDrops &= itemIds
+
+        player = npc["player"]
+        rank = RANKS[npc["rank"]]
+        held = npc["hand"]
+        heldTier = tierOf(held) if held and kindOf(held) == "pickaxe" and tierOf(held) <= rank else -1
+        bagPickaxes = {entry["slot"]: tierOf(entry["item"]) for entry in npc["inventory"]
+                       if kindOf(entry["item"]) == "pickaxe" and tierOf(entry["item"]) <= rank}
+        items = [item for item in npc["items"]
+                 if item["entity"] not in memory.ownDrops and available("pickUp", item["entity"])]
+        groundPickaxes = [{"id": item["entity"], "pos": item["pos"], "tier": tierOf(item["item"]), "item": item["item"]}
+                          for item in items if kindOf(item["item"]) == "pickaxe" and tierOf(item["item"]) <= rank]
+        ores = [ore for ore in npc["ores"] if available("mineBlock", tuple(ore["pos"]))]
+
+        guarding = memory.job == "GUARD"
+        anchor = memory.post or (player["pos"] if player else npc["pos"])  # a guard told to follow protects the player
+        enemiesToFight = [threat for threat in threats if available("attack", threat["entity"]) and (
+            threat["distance"] < 5 or guarding and dist(threat["pos"], anchor) <= GUARD_RADIUS)]
+        swordInHand = held is not None and kindOf(held) == "sword"
+        gear = self.unwornGear(npc, memory.job, swordInHand)
+        wanted = [item for item in items if self.wants(item["item"], memory.job, npc, swordInHand)]
+
+        bestTier = max([heldTier, *bagPickaxes.values(), *(pickaxe["tier"] for pickaxe in groundPickaxes)])
+        place = memory.post or memory.place
+        facts = {name for name, true in {
+            "threatKnown": threats,
+            "threatAtMe": any(threat["distance"] < 5 for threat in enemiesToFight),
+            "threatNearPost": guarding and enemiesToFight,
+            "guarding": guarding,
+            "orderedToMine": memory.job == "MINER",
+            "usablePickaxe": bestTier >= 0,
+            "noUsablePickaxe": bestTier < 0,
+            "seesOre": any(bestTier >= oreInfo(ore["type"])[1] for ore in ores),
+            "noOre": not any(bestTier >= oreInfo(ore["type"])[1] for ore in ores),
+            "playerInRange": not memory.following or player and player["distance"] <= LEASH,
+            "playerKnown": player,
+            "playerFar": player and player["distance"] > (3 if memory.goal == "follow" else 6),
+            "following": memory.following,
+            "errand": memory.errand,
+            "wantedItem": wanted,
+            "unwornGear": gear,
+            "awayFromPlace": place and dist(npc["pos"], place) > 3,
+        }.items() if true}
+        return {
+            "facts": facts, "threats": threats, "enemiesToFight": enemiesToFight, "ores": ores, "heldTier": heldTier,
+            "bagPickaxes": bagPickaxes, "groundPickaxes": groundPickaxes, "wanted": wanted, "gear": gear,
+            "place": place, "damage": 3 + (SWORD_DAMAGE[tierOf(held)] - 1 if swordInHand else 0),
+        }
+
+    def unwornGear(self, npc, job, swordInHand):
+        """Slots in the bag holding something worth putting on now."""
+        worn = set(npc["armor"])
+        gear = []
+        for entry in npc["inventory"]:
+            slot = armorSlot(entry["item"])
+            if slot and slot not in worn:
+                gear.append(entry)
+                worn.add(slot)
+        if job == "GUARD" and not swordInHand:
+            swords = [entry for entry in npc["inventory"] if kindOf(entry["item"]) == "sword"]
+            if swords:
+                gear.append(max(swords, key=lambda entry: tierOf(entry["item"])))
+        return gear
+
+    def wants(self, item, job, npc, swordInHand):
+        kind = kindOf(item)
+        if job == "MINER":
+            return kind == "loot"  # pickaxes are the planner's business
+        if job == "GUARD":
+            if kind == "sword":
+                return not swordInHand or tierOf(item) > tierOf(npc["hand"])
+            return kind == "armor" and armorSlot(item) not in npc["armor"]
+        return False
+
+    # --- Goals to actions ---
+
+    def stepsFor(self, goal, memory, npc, view):
+        """The planned steps for a goal, or None if it turns out to be impossible."""
+        player = npc["player"]
+        if goal == "flee":
+            nearest = min(view["threats"], key=lambda threat: threat["distance"])
+            return [{"type": "moveAway", "pos": nearest["pos"], "what": nearest["type"]}]
+        if goal == "fight":
+            target = min(view["enemiesToFight"], key=lambda threat: threat["distance"])
+            return [{"type": "attack", "entity": target["entity"], "what": target["type"]}]
+        if goal == "mine":
+            steps, _ = planMining(npc["pos"], view["heldTier"], view["bagPickaxes"], view["groundPickaxes"], view["ores"])
+            return steps
+        if goal == "collect":
+            if view["gear"]:
+                return [{"type": "equip", "slot": view["gear"][0]["slot"], "what": view["gear"][0]["item"]}]
+            item = min(view["wanted"], key=lambda entry: entry["distance"])
+            return [{"type": "pickUp", "entity": item["entity"], "what": item["item"]}]
+        if goal == "deliver":
+            if memory.errand == "tool":
+                slots = [HAND] if npc["hand"] else []
+            else:
+                slots = [entry["slot"] for entry in npc["inventory"] if kindOf(entry["item"]) in ("loot", "other")]
+            drop = {"type": "drop", "slots": slots, "what": memory.errand}
+            if player["distance"] > 3:
+                return [{"type": "moveTo", "pos": player["pos"], "speed": 1.3, "what": "player"}, drop]
+            return [drop]
+        if goal == "follow":
+            return [{"type": "moveTo", "pos": player["pos"], "speed": 1.2, "what": "player"}]
+        if goal == "return":
+            return [{"type": "moveTo", "pos": view["place"], "speed": 1.0, "what": "post"}]
+        return [{"type": "wander" if memory.job == "NONE" and not view["place"] and not memory.following else "wait"}]
+
+    def issue(self, memory, step, now):
+        """Give the action a new id only when it really changes, so the body can keep going."""
+        target = step.get("entity", step.get("slot"))
+        if step["type"] == "mineBlock":
+            target = tuple(step["pos"])
+        elif step["type"] == "moveTo":
+            target = step["what"]
+        key = (step["type"], target)
+        if key != memory.actionKey:
+            memory.actionId += 1
+            memory.actionKey = key
+            memory.actionStart = now
+        return {**step, "id": memory.actionId}
+
+    def explain(self, goal, steps, danger, npc, scores):
+        step = steps[0]
+        doing = " ".join(filter(None, (step["type"], step.get("what"))))
+        plan = f" (step 1 of {len(steps)})" if len(steps) > 1 else ""
+        others = sorted((name for name in scores if name != goal), key=scores.get, reverse=True)[:2]
+        rest = "".join(f", {name} {scores[name]:.2f}" for name in others)
+        return (f"{goal.upper()} {scores[goal]:.2f}: {doing}{plan} | danger {danger:.2f}, "
+                f"health {npc['health']:.0f}/{npc['maxHealth']:.0f}{rest}")

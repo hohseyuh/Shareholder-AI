@@ -13,11 +13,10 @@ class IntentResolverTest(unittest.TestCase):
                 self.assertEqual(self.resolver.resolve(phrase), command)
 
     def testKeywordInsideAnotherWordIsNotACommand(self):
-        # Unmatched text is passed through unchanged.
         for phrase in ("tell me more", "i was here before", "the store is closed",
                        "i am determined", "digital", "a waiter", "raindrops"):
             with self.subTest(phrase=phrase):
-                self.assertEqual(self.resolver.resolve(phrase), phrase)
+                self.assertIsNone(self.resolver.resolve(phrase))
 
     def testMiner(self):
         self.assertCommand("job miner", "Mine that!", "become a miner", "go mining", "start digging",
@@ -28,11 +27,13 @@ class IntentResolverTest(unittest.TestCase):
                            "keep fighting", "attack!", "watch the door")
 
     def testOtherCommands(self):
-        self.assertCommand("job none", "stop working", "relax")
+        self.assertCommand("job none", "stop working", "relax", "stop mining", "stop guarding")
         self.assertCommand("follow", "follow me", "keep following me", "come here", "come with me")
-        self.assertCommand("stay", "stay", "stop", "wait here", "keep waiting")
+        self.assertCommand("stay", "stay", "stop", "stop following me", "wait here", "keep waiting")
         self.assertCommand("give loot", "drop your items", "give me the loot", "open your inventory")
-        self.assertCommand("unequip", "unequip", "give tool", "give pickaxe")
+        self.assertCommand("unequip", "unequip", "give tool", "give pickaxe", "give me your sword")
+        self.assertCommand("promote", "promote")
+        self.assertCommand("demote", "demote")
 
     def testEmpty(self):
         self.assertIsNone(self.resolver.resolve(""))
