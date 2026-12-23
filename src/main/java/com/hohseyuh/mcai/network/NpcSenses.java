@@ -68,7 +68,7 @@ public final class NpcSenses {
         // Every mob it can see, friendly ones too, just to have an opinion about them
         JsonArray mobs = new JsonArray();
         for (MobEntity mob : world.getEntitiesByClass(MobEntity.class, npc.getBoundingBox().expand(MOB_RANGE),
-                mob -> mob != npc && mob.isAlive() && npc.getVisibilityCache().canSee(mob))) {
+                mob -> !(mob instanceof SimpleNpcEntity) && mob.isAlive() && npc.getVisibilityCache().canSee(mob))) {
             JsonObject entry = locate(npc, mob);
             entry.addProperty("type", Registries.ENTITY_TYPE.getId(mob.getType()).getPath());
             entry.addProperty("friendly", !(mob instanceof Monster));

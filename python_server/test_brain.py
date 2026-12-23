@@ -1,7 +1,8 @@
 import unittest
 
+from banter import COMEBACKS, SCRIPTS
 from brain import Brain
-from character import GESTURE_TICKS, SITUATIONS, WALKS
+from character import GESTURE_TICKS, SITUATIONS, START_STATS, WALKS
 from danger import LIKELIHOODS, dangerProbability, observe
 from personalities import COMMON_LINES, PERSONALITIES
 from planner import planMining
@@ -215,9 +216,10 @@ class PersonalityTest(unittest.TestCase):
             for options in personality.lines.values():
                 for option in options:
                     line, gesture = option if isinstance(option, tuple) else (option, "hop")
-                    line.format(what="x", danger=1)
+                    line.format(what="x", **START_STATS)
                     self.assertIn(gesture, GESTURE_TICKS)
-            for order in personality.excuses:
+            for order, reasons in personality.excuses.items():
+                [reason.format(**START_STATS) for reason in reasons]
                 self.assertIn(order.partition("/")[2] or "night", CONDITIONS)
 
     def testSameSituationDifferentChoice(self):
@@ -295,6 +297,17 @@ class PersonalityTest(unittest.TestCase):
         self.assertEqual(world.step("give me your loot", status="done")["action"]["slots"], [])
         self.assertEqual(world.step()["say"], [])
 
+    def testQuotesRealNumbers(self):
+        world = World(name="Tural")
+        for order in ["mine", "stay"] * 10:
+            world.step(order)
+        world.step(recentlyHurt=True, health=14)
+        stats = world.brain.memories["a"].mood.stats
+        self.assertEqual((stats["orders"], stats["hits"], stats["health"]), (20, 1, 14))
+        self.assertEqual(stats["refusedShare"], round(100 * stats["refused"] / 20))
+        said = {line for _ in range(6000) for line in world.step(recentlyHurt=False)["say"]}
+        self.assertIn("Season stats. Kills: 0. Hits taken: 1. The eye test lies. The data doesn't.", said)
+
     def testHasAnOpinionOnAnimals(self):
         world = World(name="Omar")
         world.step()
@@ -312,6 +325,54 @@ class PersonalityTest(unittest.TestCase):
         world.step("mine")
         self.assertEqual(world.step(menuOpen=True)["action"]["type"], "wait")
         self.assertEqual(world.step(menuOpen=False)["action"]["type"], "mineBlock")
+
+
+class ConversationTest(unittest.TestCase):
+    def setUp(self):
+        self.brain = Brain(seed=3)
+        self.tick = 0
+        self.omar = World(name="Omar").npc | {"id": "o"}
+        self.tural = World(name="Tural").npc | {"id": "t", "pos": [4, 0, 0]}
+
+    def step(self, ticks=5, heard=(), **turalSenses):
+        self.tick += ticks
+        self.tural |= turalSenses
+        npcs = [self.omar, self.tural | {"heard": list(heard)}]
+        replies = self.brain.think({"tick": self.tick, "night": False, "npcs": npcs})
+        self.omar["resync"] = self.tural["resync"] = False
+        return [(name, line) for key, name in (("o", "omar"), ("t", "tural")) for line in replies[key]["say"]]
+
+    def testLinesAreValid(self):
+        for comebacks in COMEBACKS.values():
+            for topic, lines in comebacks.items():
+                self.assertTrue(topic in SITUATIONS or topic in ("idle", "working", "refused", "flee", "meets animal"), topic)
+                [line.format(**START_STATS) for line in lines]
+        [line.format(**START_STATS) for script in SCRIPTS for _, line in script]
+
+    def testTalksThroughAWholeScriptInOrder(self):
+        said = [line for _ in range(1500) for line in self.step()]
+        for script in SCRIPTS:
+            if script[0] in said:
+                start = said.index(script[0])
+                self.assertEqual(said[start:start + len(script)], script)
+                return
+        self.fail("They never talked")
+
+    def testOmarCommentsWhenTuralRefuses(self):
+        self.step()
+        for _ in range(60):
+            said = self.step(ticks=600, heard=["mine"])
+            if any(name == "tural" and line.startswith(("No.", "With what")) for name, line in said):
+                break
+        else:
+            self.fail("Tural never refused")
+        after = [line for _ in range(14) for line in self.step()]
+        self.assertTrue(any(line in COMEBACKS["omar", "tural"]["refused"] for name, line in after if name == "omar"), after)
+
+    def testSilentWhenFarApart(self):
+        self.tural["pos"] = [40, 0, 0]
+        banter = {line for script in SCRIPTS for _, line in script}
+        self.assertFalse(any(line in banter for _ in range(1500) for _, line in self.step()))
 
 
 if __name__ == "__main__":

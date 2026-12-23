@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from math import dist
 
 from character import Character, Mood
+from conversation import Conversation
 from danger import dangerProbability, observe
 from intent_resolver import IntentResolver
 from knowledge import LEAP_HEIGHT, RANKS, SMASH_DAMAGE, WIND_LEAP_HEIGHT, armorSlot, isWeapon, killTime, kindOf, oreInfo, tierOf, weaponStats
@@ -49,6 +50,7 @@ class Memory:
 class Brain:
     def __init__(self, seed=None):
         self.character = Character(seed)
+        self.conversation = Conversation(seed)
         self.resolver = IntentResolver()
         self.memories = {}
         self.voiceOrders = []
@@ -62,7 +64,9 @@ class Brain:
 
     def think(self, world):
         voice, self.voiceOrders = self.voiceOrders, []
-        return {npc["id"]: self.thinkFor(npc, world, voice) for npc in world["npcs"]}
+        replies = {npc["id"]: self.thinkFor(npc, world, voice) for npc in world["npcs"]}
+        self.conversation.step(world["npcs"], self.memories, replies, world["tick"] / 20)
+        return replies
 
     def thinkFor(self, npc, world, voice):
         now = world["tick"] / 20
@@ -74,6 +78,7 @@ class Brain:
                                               actionId=npc["action"]["id"])
         memory = self.memories[npc["id"]]
         says, commands = [], []
+        refused = False
 
         events = self.handleOutcome(memory, npc, now)
         player = npc["player"]
@@ -81,8 +86,10 @@ class Brain:
         if player and player["distance"] <= HEARING_RANGE:
             orders += voice
         for order in filter(None, orders):
-            excuse = self.character.excuse(npc["name"], order, self.troubles(npc, world["night"]))
+            excuse = self.character.excuse(npc["name"], order, self.troubles(npc, world["night"]),
+                                           memory.mood.stats)
             if excuse:
+                refused = True
                 says.append(excuse)
             else:
                 self.obey(order, memory, npc, says, commands)
@@ -98,6 +105,7 @@ class Brain:
         if npc["menuOpen"]:  # Stand still while the player looks through the inventory
             goals = [goal for goal in goals if goal in ("flee", "fight", "idle")]
         win = winChance(npc["health"], len(npc["armor"]), view["weapon"], view["threats"])
+        memory.mood.stats |= {"danger": round(danger * 100), "win": round(win * 100)}
         scores = expectedUtilities(goals, danger, win, memory.job == "GUARD", memory.goal,
                                    personalityOf(npc["name"]).choices)
 
@@ -108,14 +116,16 @@ class Brain:
                 break
         if goal != memory.goal:
             if goal == "flee":
-                says.append(self.character.line(npc["name"], "flee", danger=round(danger * 100)))
+                says.append(self.character.line(npc["name"], "flee", **memory.mood.stats))
             elif memory.goal == "flee":
-                says.append(self.character.line(npc["name"], "safe"))
+                says.append(self.character.line(npc["name"], "safe", **memory.mood.stats))
         memory.goal = goal
 
         remark, gesture = self.character.play(memory.mood, npc, now, world["night"], goal, bool(view["threats"]), events)
         if remark and not says:
             says.append(remark)
+        elif says:
+            memory.mood.topic = "refused" if refused else "flee" if goal == "flee" else None
         if steps[0]["type"] in ("wait", "wander") and not npc["menuOpen"] and not view["place"]:
             walk = self.character.idleWalk(memory.mood, npc, now)
             steps = [walk] if walk else steps
@@ -148,7 +158,7 @@ class Brain:
     def obey(self, order, memory, npc, says, commands):
         here = npc["pos"]
         if order in ("follow", "stay", "job miner", "job guard", "job none"):
-            says.append(self.character.line(npc["name"], order))
+            says.append(self.character.line(npc["name"], order, **memory.mood.stats))
         if order == "follow":
             memory.following, memory.place, memory.post = True, None, None
         elif order == "stay":
