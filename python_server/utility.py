@@ -26,12 +26,15 @@ def winChance(health, armorPieces, weapon, threats):
     return timeToDie / (timeToDie + timeToKill)
 
 
-def expectedUtilities(goals, danger, win, guarding, currentGoal=None):
+def expectedUtilities(goals, danger, win, guarding, currentGoal=None, choices=None):
+    """choices: goal -> (added utility if safe, added utility if in danger), from the personality."""
     scores = {}
     for goal in goals:
         if goal == "fight":
             safe, dangerous = (FIGHT_SAFE_GUARD if guarding else FIGHT_SAFE), 0.95 * win
         else:
             safe, dangerous = UTILITIES[goal]
+        moreSafe, moreDangerous = (choices or {}).get(goal, (0, 0))
+        safe, dangerous = safe + moreSafe, dangerous + moreDangerous
         scores[goal] = (1 - danger) * safe + danger * dangerous + (STICKINESS if goal == currentGoal else 0)
     return scores

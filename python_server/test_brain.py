@@ -1,7 +1,9 @@
 import unittest
 
 from brain import Brain
+from character import GESTURE_TICKS, SITUATIONS, WALKS
 from danger import LIKELIHOODS, dangerProbability, observe
+from personalities import COMMON_LINES, PERSONALITIES
 from planner import planMining
 from rules import forwardChain
 
@@ -19,9 +21,9 @@ class World:
     """A fake body standing at the origin."""
 
     def __init__(self, **senses):
-        self.brain = Brain()
+        self.brain = Brain(seed=1)
         self.tick = 0
-        self.npc = {"id": "a", "resync": True, "health": 20, "maxHealth": 20, "pos": [0, 0, 0], "recentlyHurt": False,
+        self.npc = {"id": "a", "name": "Test", "menuOpen": False, "resync": True, "health": 20, "maxHealth": 20, "pos": [0, 0, 0], "recentlyHurt": False,
                     "job": "NONE", "following": False, "guardPost": None, "rank": "JOURNEYMAN", "hand": None, "headroom": 12,
                     "inventory": [], "armor": [], "enemies": [], "ores": [], "items": [], "heard": [],
                     "player": {"pos": [2, 0, 0], "distance": 2}, "action": {"id": 0, "status": "done"}} | senses
@@ -193,6 +195,65 @@ class BrainTest(unittest.TestCase):
         world.step("follow me")
         reply = world.step(resync=True, job="GUARD", guardPost=[1, 0, 0])
         self.assertEqual(reply["orders"], {"job": "GUARD", "following": False, "guardPost": [1, 0, 0]})
+
+
+class PersonalityTest(unittest.TestCase):
+    def testEveryPersonalityIsValid(self):
+        for name, personality in PERSONALITIES.items():
+            for goal, habits in personality.habits.items():
+                self.assertTrue(set(habits) <= set(GESTURE_TICKS) | set(WALKS), (name, goal))
+                self.assertTrue(goal == "idle" or not set(habits) & set(WALKS), (name, goal))
+            self.assertTrue(set(personality.reacts.values()) <= set(GESTURE_TICKS), name)
+            known = {*SITUATIONS, *COMMON_LINES, "idle", "working"}
+            self.assertTrue(set(personality.lines) | set(personality.reacts) <= known, name)
+            for options in personality.lines.values():
+                for line in options:
+                    line.format(what="x", danger=1)
+
+    def testSameSituationDifferentChoice(self):
+        chosen = {}
+        for name in ("Tural", "Omar"):
+            world = World(name=name, hand="iron_sword")
+            world.step("guard here")
+            husks = [entity(i, "husk", [3, 0, i]) for i in range(2)]
+            chosen[name] = world.step(enemies=husks, health=13, recentlyHurt=True)["action"]["type"]
+        self.assertEqual(chosen, {"Tural": "attack", "Omar": "moveAway"})
+
+    def testRenamingChangesThePersonality(self):
+        world = World(name="Omar")
+        world.step()
+        self.assertEqual(world.step(name="Tural")["say"], ["Tural. Correct. Finally."])
+        self.assertEqual(world.step("follow me")["say"], ["Fine, but I walk like I'm leading."])
+
+    def testReactsOnceToACreeper(self):
+        world = World(name="Omar")
+        world.step()
+        creeper = entity(9, "creeper", [12, 0, 0])
+        reply = world.step(enemies=[creeper])
+        self.assertIn(reply["say"][0], PERSONALITIES["omar"].lines["seesCreeper"])
+        self.assertEqual(reply["emote"]["kind"], "shakeHead")
+        self.assertEqual(world.step()["say"], [])
+
+    def testActsOddlyWhenIdleButNotInDanger(self):
+        world = World(name="Tural")
+        replies = [world.step() for _ in range(400)]  # 100 seconds
+        kinds = {reply["emote"]["kind"] for reply in replies if "emote" in reply}
+        self.assertGreater(len(kinds), 2)
+        self.assertTrue(any(reply["action"].get("what") == "circles" for reply in replies))
+        self.assertGreater(sum(bool(reply["say"]) for reply in replies), 2)
+        world.npc["enemies"] = [entity(9, "husk", [14, 0, 0])]
+        world.step()
+        self.assertFalse(any("emote" in world.step() for _ in range(80)))
+
+    def testUnknownNameHasNoQuirks(self):
+        world = World(name="Steve")
+        self.assertFalse(any("emote" in reply or reply["say"] for reply in (world.step() for _ in range(400))))
+
+    def testStandsStillWhileItsInventoryIsOpen(self):
+        world = World(hand="stone_pickaxe", ores=[{"pos": [4, 0, 0], "type": "iron_ore"}])
+        world.step("mine")
+        self.assertEqual(world.step(menuOpen=True)["action"]["type"], "wait")
+        self.assertEqual(world.step(menuOpen=False)["action"]["type"], "mineBlock")
 
 
 if __name__ == "__main__":

@@ -6,9 +6,11 @@ The Java body only reports senses and carries out the action it is given.
 from dataclasses import dataclass, field
 from math import dist
 
+from character import Character, Mood
 from danger import dangerProbability, observe
 from intent_resolver import IntentResolver
 from knowledge import LEAP_HEIGHT, RANKS, SMASH_DAMAGE, WIND_LEAP_HEIGHT, armorSlot, isWeapon, killTime, kindOf, oreInfo, tierOf, weaponStats
+from personalities import personalityOf
 from planner import planMining
 from rules import forwardChain
 from utility import expectedUtilities, winChance
@@ -34,16 +36,19 @@ class Memory:
     actionId: int = 0
     actionKey: tuple | None = None
     actionStart: float = 0
+    actionWhat: str = ""
     abandoned: dict = field(default_factory=dict)  # target -> time it may be tried again
     lastSeen: dict = field(default_factory=dict)  # enemy id -> (time, enemy)
     knownItems: set = field(default_factory=set)
     ownDrops: set = field(default_factory=set)  # items it handed over and must not take back
     droppedUntil: float = 0
     complaint: str | None = None
+    mood: Mood = field(default_factory=Mood)
 
 
 class Brain:
-    def __init__(self):
+    def __init__(self, seed=None):
+        self.character = Character(seed)
         self.resolver = IntentResolver()
         self.memories = {}
         self.voiceOrders = []
@@ -64,12 +69,13 @@ class Brain:
         if npc["resync"] or npc["id"] not in self.memories:
             # The body kept the orders while the brain was away
             place = npc["guardPost"] if npc["job"] == "GUARD" else None
-            self.memories[npc["id"]] = Memory(job=npc["job"], following=npc["following"], post=place,
+            known = self.memories.get(npc["id"])
+            self.memories[npc["id"]] = Memory(mood=known.mood if known else Mood(), job=npc["job"], following=npc["following"], post=place,
                                               actionId=npc["action"]["id"])
         memory = self.memories[npc["id"]]
         says, commands = [], []
 
-        self.handleOutcome(memory, npc, now)
+        events = self.handleOutcome(memory, npc, now)
         player = npc["player"]
         orders = [self.resolver.resolve(text) for text in npc["heard"]]
         if player and player["distance"] <= HEARING_RANGE:
@@ -85,8 +91,11 @@ class Brain:
 
         goals = [goal for goal in ("flee", "fight", "deliver", "collect", "mine", "follow", "return")
                  if "can" + goal.capitalize() in known] + ["idle"]
+        if npc["menuOpen"]:  # Stand still while the player looks through the inventory
+            goals = [goal for goal in goals if goal in ("flee", "fight", "idle")]
         win = winChance(npc["health"], len(npc["armor"]), view["weapon"], view["threats"])
-        scores = expectedUtilities(goals, danger, win, memory.job == "GUARD", memory.goal)
+        scores = expectedUtilities(goals, danger, win, memory.job == "GUARD", memory.goal,
+                                   personalityOf(npc["name"]).choices)
 
         ranked = sorted(scores, key=scores.get, reverse=True)
         for goal in ranked:
@@ -95,39 +104,46 @@ class Brain:
                 break
         if goal != memory.goal:
             if goal == "flee":
-                says.append(f"Too dangerous ({danger:.0%}), I'm getting out of here!")
+                says.append(self.character.line(npc["name"], "flee", danger=round(danger * 100)))
             elif memory.goal == "flee":
-                says.append("Safe again.")
+                says.append(self.character.line(npc["name"], "safe"))
         memory.goal = goal
 
-        return {
+        remark, gesture = self.character.play(memory.mood, npc, now, world["night"], goal, bool(view["threats"]), events)
+        if remark and not says:
+            says.append(remark)
+        if steps[0]["type"] in ("wait", "wander") and not npc["menuOpen"] and not view["place"]:
+            walk = self.character.idleWalk(memory.mood, npc, now)
+            steps = [walk] if walk else steps
+
+        reply = {
             "action": self.issue(memory, steps[0], now),
             "reason": self.explain(goal, steps, danger, npc, scores),
             "say": says,
             "commands": commands,
             "orders": {"job": memory.job, "following": memory.following, "guardPost": memory.post},
         }
+        if gesture:
+            reply["emote"] = gesture
+        return reply
 
     # --- Orders ---
 
     def obey(self, order, memory, npc, says, commands):
         here = npc["pos"]
+        if order in ("follow", "stay", "job miner", "job guard", "job none"):
+            says.append(self.character.line(npc["name"], order))
         if order == "follow":
             memory.following, memory.place, memory.post = True, None, None
-            says.append("Following you!")
         elif order == "stay":
             memory.job, memory.following, memory.post, memory.errand = "NONE", False, None, None
             memory.place = here
-            says.append("Staying here.")
         elif order == "job miner":
             memory.job, memory.place, memory.post, memory.complaint = "MINER", None, None, None
-            says.append("I'll mine.")
         elif order == "job guard":
             memory.job, memory.following, memory.place, memory.post = "GUARD", False, None, here
-            says.append("I will guard this spot.")
         elif order == "job none":
             memory.job, memory.following, memory.place, memory.post = "NONE", False, None, None
-            says.append("Taking a break.")
         elif order == "give loot":
             memory.errand = "loot"
         elif order == "unequip":
@@ -146,9 +162,11 @@ class Brain:
     # --- Senses ---
 
     def handleOutcome(self, memory, npc, now):
+        """Returns what the finished action achieved, as {situation: thing involved}."""
+        events = {}
         outcome = npc["action"]
         if memory.actionKey is None or outcome["id"] != memory.actionId:
-            return
+            return events
         kind = memory.actionKey[0]
         timedOut = kind in ("mineBlock", "pickUp", "attack") and now - memory.actionStart > GIVE_UP_TIME
         if outcome["status"] == "failed" or timedOut:
@@ -158,7 +176,13 @@ class Brain:
             if kind == "drop":
                 memory.errand = None
                 memory.droppedUntil = now + 3
+                events["delivered"] = memory.actionWhat
+            elif kind == "attack":
+                events["killed"] = memory.actionWhat.replace("_", " ")
+            elif kind == "mineBlock" and "diamond" in memory.actionWhat:
+                events["minedDiamond"] = "diamond"
             memory.actionKey = None
+        return events
 
     def perceive(self, memory, npc, now):
         memory.abandoned = {key: until for key, until in memory.abandoned.items() if until > now}
@@ -304,7 +328,8 @@ class Brain:
             return [{"type": "moveTo", "pos": player["pos"], "speed": 1.2, "what": "player"}]
         if goal == "return":
             return [{"type": "moveTo", "pos": view["place"], "speed": 1.0, "what": "post"}]
-        return [{"type": "wander" if memory.job == "NONE" and not view["place"] and not memory.following else "wait"}]
+        free = memory.job == "NONE" and not view["place"] and not memory.following and not npc["menuOpen"]
+        return [{"type": "wander" if free else "wait"}]
 
     def issue(self, memory, step, now):
         """Give the action a new id only when it really changes, so the body can keep going."""
@@ -318,6 +343,7 @@ class Brain:
             memory.actionId += 1
             memory.actionKey = key
             memory.actionStart = now
+        memory.actionWhat = step.get("what") or ""
         return {**step, "id": memory.actionId}
 
     def explain(self, goal, steps, danger, npc, scores):
