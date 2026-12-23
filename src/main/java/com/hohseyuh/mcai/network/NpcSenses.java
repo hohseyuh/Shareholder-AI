@@ -11,17 +11,21 @@ import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.mob.Angerable;
 import net.minecraft.entity.mob.HostileEntity;
+import net.minecraft.entity.mob.MobEntity;
+import net.minecraft.entity.mob.Monster;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
 
 import java.util.List;
 
 /** Describes what an NPC senses as JSON, for the Python brain. */
 public final class NpcSenses {
     private static final double ENEMY_RANGE = 16.0;
+    private static final double MOB_RANGE = 9.0;
     private static final double ITEM_RANGE = 10.0;
     private static final double PLAYER_RANGE = 64.0;
     private static final int MAX_HEADROOM = 12;
@@ -53,6 +57,24 @@ public final class NpcSenses {
         senses.addProperty("headroom", headroom(npc));
         senses.add("action", npc.reportAction());
         senses.add("player", player == null ? JsonNull.INSTANCE : locate(npc, player));
+
+        World world = npc.getWorld();
+        senses.addProperty("weather", world.isThundering() ? "thunder" : world.isRaining() ? "rain" : "clear");
+        senses.addProperty("underground", npc.getY() < world.getSeaLevel() - 5 && !world.isSkyVisible(npc.getBlockPos()));
+        senses.addProperty("playerSneaking", player != null && player.isSneaking() && npc.distanceTo(player) < 6);
+        senses.addProperty("hitByPlayer",
+                npc.getRecentDamageSource() != null && npc.getRecentDamageSource().getAttacker() instanceof PlayerEntity);
+
+        // Every mob it can see, friendly ones too, just to have an opinion about them
+        JsonArray mobs = new JsonArray();
+        for (MobEntity mob : world.getEntitiesByClass(MobEntity.class, npc.getBoundingBox().expand(MOB_RANGE),
+                mob -> mob != npc && mob.isAlive() && npc.getVisibilityCache().canSee(mob))) {
+            JsonObject entry = locate(npc, mob);
+            entry.addProperty("type", Registries.ENTITY_TYPE.getId(mob.getType()).getPath());
+            entry.addProperty("friendly", !(mob instanceof Monster));
+            mobs.add(entry);
+        }
+        senses.add("mobs", mobs);
 
         JsonArray words = new JsonArray();
         heard.forEach(words::add);

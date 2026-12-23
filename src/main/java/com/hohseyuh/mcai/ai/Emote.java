@@ -34,6 +34,7 @@ public class Emote {
             case "spin" -> turnTo(npc.getYaw() + 36);
             case "crouch" -> crouch();
             case "swing" -> swing();
+            case "shiftSpam" -> shiftSpam();
             case "lookUp" -> npc.getLookControl().lookAt(npc.getX(), npc.getEyeY() + 20, npc.getZ() + 0.1);
             case "shakeHead" -> npc.setHeadYaw(npc.getBodyYaw() + (ticksLeft / 4 % 2 == 0 ? 35 : -35));
             case "dance" -> {
@@ -56,6 +57,14 @@ public class Emote {
 
     private void crouch() {
         npc.setPose(ticksLeft / 5 % 2 == 0 ? EntityPose.CROUCHING : EntityPose.STANDING);
+    }
+
+    /** Spinning while hammering shift and left click. */
+    private void shiftSpam() {
+        turnTo(npc.getYaw() + 30);
+        npc.setPose(ticksLeft / 2 % 2 == 0 ? EntityPose.CROUCHING : EntityPose.STANDING);
+        if (ticksLeft % 4 == 0)
+            npc.swingHand(Hand.MAIN_HAND);
     }
 
     private void swing() {
