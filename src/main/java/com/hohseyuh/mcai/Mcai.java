@@ -7,6 +7,7 @@ import com.hohseyuh.mcai.entity.custom.SimpleNpcEntity;
 import com.hohseyuh.mcai.mixin.MobEntityAccessor;
 import com.hohseyuh.mcai.network.BrainLink;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -16,7 +17,9 @@ import net.minecraft.entity.ai.goal.ActiveTargetGoal;
 import net.minecraft.entity.mob.Angerable;
 import net.minecraft.entity.mob.HostileEntity;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.text.Text;
 import net.minecraft.util.math.Box;
 
 import java.util.List;
@@ -39,6 +42,15 @@ public class Mcai implements ModInitializer {
         // Dead NPCs come back
         ServerTickEvents.END_SERVER_TICK.register(Respawner::tick);
         ServerLifecycleEvents.SERVER_STOPPING.register(Respawner::finish);
+
+        // "/npcs clear" removes them all without a trace
+        CommandRegistrationCallback.EVENT.register((dispatcher, registries, environment) -> dispatcher.register(
+                CommandManager.literal("npcs").requires(source -> source.hasPermissionLevel(2))
+                        .then(CommandManager.literal("clear").executes(context -> {
+                            int count = Respawner.clear(context.getSource().getServer());
+                            context.getSource().sendFeedback(() -> Text.literal("Removed " + count + " NPCs"), false);
+                            return count;
+                        }))));
 
         // 2. Hostile mobs hunt NPCs too, after players. Neutral ones (endermen, zombified piglins) do not.
         ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {

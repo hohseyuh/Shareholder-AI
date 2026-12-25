@@ -268,6 +268,11 @@ public class SimpleNpcEntity extends PathAwareEntity {
         }
     }
 
+    @Override
+    public boolean canImmediatelyDespawn(double distanceSquared) {
+        return false; // It stays, however far away the players are
+    }
+
     public GlobalPos getHome() {
         return home != null ? home : GlobalPos.create(this.getWorld().getRegistryKey(), this.getBlockPos());
     }

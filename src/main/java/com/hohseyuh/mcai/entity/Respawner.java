@@ -2,6 +2,7 @@ package com.hohseyuh.mcai.entity;
 
 import com.hohseyuh.mcai.ai.MinerLevel;
 import com.hohseyuh.mcai.entity.custom.SimpleNpcEntity;
+import net.minecraft.entity.Entity;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
@@ -35,6 +36,19 @@ public class Respawner {
     public static void finish(MinecraftServer server) {
         returnAll(server, Integer.MAX_VALUE);
         waiting.clear();
+    }
+
+    /** Removes every NPC, also those waiting to come back. Returns how many. */
+    public static int clear(MinecraftServer server) {
+        int count = waiting.size();
+        waiting.clear();
+        for (ServerWorld world : server.getWorlds()) {
+            for (SimpleNpcEntity npc : world.getEntitiesByType(ModEntities.SIMPLE_NPC, Entity::isAlive)) {
+                npc.discard();
+                count++;
+            }
+        }
+        return count;
     }
 
     private static void returnAll(MinecraftServer server, int tick) {

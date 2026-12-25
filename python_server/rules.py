@@ -16,7 +16,7 @@ RULES = [
     ({"awayFromPlace"}, "canReturn"),
     # Why an order to mine is not possible
     ({"orderedToMine", "noUsablePickaxe"}, "blockedNoPickaxe"),
-    ({"orderedToMine", "usablePickaxe", "noOre"}, "blockedNoOre"),
+    ({"orderedToMine", "usablePickaxe", "noOre", "nothingToFight"}, "blockedNoOre"),
 ]
 
 
