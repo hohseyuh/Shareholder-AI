@@ -21,9 +21,21 @@ ARMOR_SLOTS = {"helmet": "head", "chestplate": "chest", "leggings": "legs", "boo
 LOOT_WORDS = ("raw_", "_ore", "diamond", "emerald", "ancient", "scrap", "ingot", "coal", "redstone",
               "lapis", "quartz", "nugget")
 
-# Rough damage per second when the enemy reaches the NPC
-ENEMY_DPS = {"creeper": 15.0, "enderman": 5.0, "vindicator": 9.0, "skeleton": 2.0, "spider": 2.0}
-DEFAULT_DPS = 2.5
+# Damage per second it expects from a mob it never fought. experience.py learns the real numbers.
+GUESS_DPS = 2.5
+ENEMY_REACH = {"skeleton": 15}  # blocks
+DEFAULT_REACH = 4
+SAME_KIND = {"husk": "zombie", "drowned": "zombie", "zombie_villager": "zombie", "stray": "skeleton", "bogged": "skeleton",
+             "cave_spider": "spider", "mooshroom": "cow", "donkey": "horse", "mule": "horse"}
+
+
+def kindOfMob(mobType):
+    return SAME_KIND.get(mobType, mobType)
+
+
+def armorFactor(pieces):
+    """How many times longer the NPC lasts with this much armor on."""
+    return 1 + 0.15 * pieces
 
 
 def oreInfo(name):

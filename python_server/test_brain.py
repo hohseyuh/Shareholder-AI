@@ -1,17 +1,21 @@
 import unittest
+from random import Random
+from tempfile import TemporaryDirectory
 
 from banter import COMEBACKS, SCRIPTS
 from brain import Brain
 from character import GESTURE_TICKS, SITUATIONS, START_STATS, WALKS
 from danger import LIKELIHOODS, dangerProbability, observe
+from experience import Experience
 from personalities import COMMON_LINES, PERSONALITIES
 from planner import planMining
 from rules import forwardChain
+from utility import rankGoals
 
 
 def entity(entityId, kind, pos, health=20, visible=True):
     return {"entity": entityId, "type": kind, "pos": pos, "distance": sum(c * c for c in pos) ** 0.5,
-            "health": health, "visible": visible}
+            "health": health, "visible": visible, "dps": 2.5}
 
 
 def item(entityId, name, pos):
@@ -26,7 +30,7 @@ class World:
         self.tick = 0
         self.npc = {"id": "a", "name": "Test", "menuOpen": False, "mobs": [],
                     "weather": "clear", "underground": False, "playerSneaking": False, "hitByPlayer": False,
-                    "resync": True, "health": 20, "maxHealth": 20, "pos": [0, 0, 0], "recentlyHurt": False,
+                    "resync": True, "health": 20, "maxHealth": 20, "pos": [0, 0, 0], "recentlyHurt": False, "hurtBy": None,
                     "job": "NONE", "following": False, "guardPost": None, "rank": "JOURNEYMAN", "hand": None, "headroom": 12,
                     "inventory": [], "armor": [], "enemies": [], "ores": [], "items": [], "heard": [],
                     "player": {"pos": [2, 0, 0], "distance": 2}, "action": {"id": 0, "status": "done"}} | senses
@@ -35,7 +39,7 @@ class World:
         self.tick += ticks
         self.npc |= senses
         self.npc["heard"] = list(heard)
-        reply = self.brain.think({"tick": self.tick, "night": False, "npcs": [self.npc]})["a"]
+        reply = self.brain.think({"tick": self.tick, "night": False, "deaths": [], "npcs": [self.npc]})["a"]
         self.npc["resync"] = False
         self.npc["action"] = {"id": reply["action"]["id"], "status": status}
         return reply
@@ -56,6 +60,110 @@ class DangerTest(unittest.TestCase):
         self.assertLess(calm, near)
         self.assertLess(near, hurt)
         self.assertGreater(hurt, 0.9)
+
+
+    def testDangerRisesSmoothlyAsAMobApproaches(self):
+        def dangerAt(distance, health=20):
+            return dangerProbability(observe(health, 20, [entity(1, "zombie", [distance, 0, 0])], False, False))
+        for values in ([dangerAt(14 - i / 10) for i in range(130)], [dangerAt(3, 20 - i / 10) for i in range(190)]):
+            jumps = [after - before for before, after in zip(values, values[1:])]
+            self.assertGreaterEqual(min(jumps), -1e-9)
+            self.assertLess(max(jumps), 0.05)
+            self.assertGreater(values[-1], 2 * values[0])
+
+    def testDegreesSumToOne(self):
+        for distance in range(1, 16):
+            for health in range(1, 21):
+                threats = [entity(1, "creeper", [distance, 0, 0]) | {"dps": 5}]
+                for name, degrees in observe(health, 20, threats, True, True).items():
+                    self.assertAlmostEqual(sum(degrees.values()), 1, msg=name)
+                    self.assertGreaterEqual(min(degrees.values()), 0)
+
+
+class ExperienceTest(unittest.TestCase):
+    def fight(self, world, kind="creeper", healthLost=0, seconds=3, end="survives"):
+        """One mob next to the NPC for some seconds."""
+        for i in range(seconds * 4):
+            hurt = healthLost and i == seconds * 4 - 1
+            world.step(enemies=[entity(9, kind, [2, 0, 0])], health=world.npc["health"] - (healthLost if hurt else 0),
+                       recentlyHurt=bool(hurt), hurtBy=kind if hurt else None)
+        if end == "dies":
+            world.brain.think({"tick": world.tick, "night": False, "npcs": [],
+                               "deaths": [{"id": "a", "name": world.npc["name"], "by": kind}]})
+            world.npc |= {"health": 20, "resync": True}
+        return [world.step(ticks=20, enemies=[], recentlyHurt=False, hurtBy=None) for _ in range(5)]
+
+    def testStartsNaiveAndLearnsFromAHardHit(self):
+        world = World(name="Tural")
+        experience = world.brain.experience
+        self.assertEqual(experience.rate("Tural", "creeper"), experience.rate("Tural", "zombie"))
+        replies = self.fight(world, healthLost=15)
+        self.assertGreater(experience.rate("Tural", "creeper"), experience.rate("Tural", "zombie"))
+        self.assertIn("reeper", " ".join(line for reply in replies for line in reply["say"]))
+
+    def testHarmlessFightsMakeItBraver(self):
+        world = World(name="Omar")
+        self.fight(world, "zombie", seconds=10)
+        self.assertLess(world.brain.experience.rate("Omar", "zombie"), 1.0)
+        self.assertLess(world.brain.experience.rate("Omar", "husk"), 1.0)  # the same kind
+
+    def testFallsAreNotBlamedOnMobs(self):
+        world = World(name="Omar")
+        world.step(enemies=[entity(9, "zombie", [2, 0, 0])])
+        world.step(health=5, recentlyHurt=True)
+        self.assertEqual(world.brain.experience.look("Omar", "zombie")["lost"], 0)
+
+    def testDyingChangesTheNextDecision(self):
+        world = World(name="Tural")
+        creeper = entity(5, "creeper", [3, 0, 0])
+        self.assertEqual(world.step(enemies=[creeper])["action"]["type"], "attack")
+        self.fight(world, seconds=2, end="dies")
+        self.assertEqual(world.brain.experience.look("Tural", "creeper")["deaths"], 1)
+        self.assertEqual(world.step(enemies=[creeper])["action"]["type"], "moveAway")
+        # Everyone learns for themselves
+        world.npc["resync"] = True
+        self.assertEqual(world.step(name="Omar", enemies=[creeper])["action"]["type"], "attack")
+
+    def testSaysWhyItRunsFromAnOldEnemy(self):
+        world = World(name="Tural")
+        self.fight(world, seconds=2, end="dies")
+        creeper = entity(5, "creeper", [3, 0, 0]) | {"friendly": False}
+        said = " ".join(world.step(enemies=[creeper], mobs=[creeper])["say"])
+        self.assertTrue("kept the data" in said or "promised" in said, said)
+
+    def testCountsAKillTheBodyDidNotReport(self):
+        for kind, hurtBy, wins in (("zombie", None, 1), ("creeper", "creeper", 0)):
+            world = World(name="Omar", hand="iron_sword")
+            world.step(enemies=[entity(9, kind, [2, 0, 0])])
+            world.step(enemies=[], hurtBy=hurtBy)
+            world.step(status="done")
+            self.assertEqual(world.brain.experience.look("Omar", kind)["wins"], wins, kind)
+
+    def testRemembersAfterARestart(self):
+        with TemporaryDirectory() as folder:
+            path = f"{folder}/experience.json"
+            world = World(name="Omar")
+            world.brain = Brain(1, path)
+            self.fight(world, healthLost=12)
+            self.assertEqual(Experience(path).records, world.brain.experience.records)
+            with open(path, "w") as file:
+                file.write("{broken")
+            self.assertEqual(Experience(path).records, {})
+
+
+class ChoiceTest(unittest.TestCase):
+    def picks(self, scores, current=None):
+        random = Random(1)
+        return [rankGoals(scores, current, random)[0] for _ in range(500)]
+
+    def testNearTiesVaryButClearWinnersDoNot(self):
+        near = self.picks({"collect": 0.82, "mine": 0.80, "idle": 0.2})
+        self.assertEqual(set(near), {"collect", "mine"})
+        self.assertGreater(near.count("collect"), near.count("mine"))
+        self.assertEqual(set(self.picks({"collect": 0.82, "mine": 0.70})), {"collect"})
+
+    def testNeverGamblesWhenItShouldFlee(self):
+        self.assertEqual(set(self.picks({"flee": 0.60, "fight": 0.59})), {"flee"})
 
 
 class RulesTest(unittest.TestCase):
@@ -228,7 +336,7 @@ class PersonalityTest(unittest.TestCase):
             world = World(name=name, hand="iron_sword", job="GUARD", guardPost=[0, 0, 0])
             world.step()
             husks = [entity(i, "husk", [3, 0, i]) for i in range(2)]
-            chosen[name] = world.step(enemies=husks, health=13, recentlyHurt=True)["action"]["type"]
+            chosen[name] = world.step(enemies=husks, health=15, recentlyHurt=True)["action"]["type"]
         self.assertEqual(chosen, {"Omar": "attack", "Tural": "moveAway"})
 
     def testRenamingChangesThePersonality(self):
@@ -338,7 +446,7 @@ class ConversationTest(unittest.TestCase):
         self.tick += ticks
         self.tural |= turalSenses
         npcs = [self.omar, self.tural | {"heard": list(heard)}]
-        replies = self.brain.think({"tick": self.tick, "night": False, "npcs": npcs})
+        replies = self.brain.think({"tick": self.tick, "night": False, "deaths": [], "npcs": npcs})
         self.omar["resync"] = self.tural["resync"] = False
         return [(name, line) for key, name in (("o", "omar"), ("t", "tural")) for line in replies[key]["say"]]
 

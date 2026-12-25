@@ -22,3 +22,6 @@ Thumbs.db
 # Python
 __pycache__/
 .venv/
+
+# What the NPCs learned from their fights
+python_server/experience.json*

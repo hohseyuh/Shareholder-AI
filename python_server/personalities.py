@@ -7,6 +7,8 @@ habits:  goal -> odd things it does during that goal. "idle" is when it has noth
 reacts:  situation -> gesture
 lines:   situation -> what it may say. {what} is the thing involved. Live numbers, also for excuses:
            {danger} and {win} chance in percent, {health} out of 20, {kills}, {hits} taken,
+           {fights} with that mob, {lost} health lost and {deaths} deaths to it, {oldRate} -> {rate} its damage per second as it believes
+             (only in learnedWorse, learnedBetter and remembers)
            {orders} heard, {refused} orders refused, {refusedShare} the same in percent
            A line can bring its own gesture: ("I can hear the blocks.", "lookUp")
 disagree: chance from 0 to 1 that it refuses an order and argues instead
@@ -24,7 +26,8 @@ Situations:
   lowHealth      nearly dead                        delivered      handed you something
   flee           starts running away                safe           danger has passed
   menu           you open its inventory             playerSneaks   you sneak next to it
-  renamed        just got this name
+  renamed        just got this name                 remembers      meets a mob it learned to fear
+  learnedWorse, learnedBetter    a fight changed its mind about how hard a mob hits
   follow, stay, job miner, job guard, job none      answers to your orders
 """
 
@@ -92,6 +95,10 @@ PERSONALITIES = {
             "flee": ["{danger}% danger? Tactical retreat. Park the bus!", "Nah I'm out, that's {danger}% Ohio."],
             "safe": ["Clean sheet.", "And the crowd goes mild."],
             "menu": ["Bro is checking my loadout.", "Transfer window is closed, hands off."],
+            "learnedWorse": ["Nah, the {what} got BUFFED. Check the patch notes.",
+                             "{what} is him actually. {lost} health gone. I respect the grind."],
+            "learnedBetter": ["{what} is washed. Fraud watch.", "I had {what} rated way too high. Overhyped wonderkid."],
+            "remembers": ["Oh it's {what} again. Head to head: {deaths} deaths. Bro has my number.", "{what}. The rematch. Do NOT show the last highlights."],
             "renamed": ["Omar has entered the chat."],
             "night": ["Champions League hours.", "Night shift. The rizz is nocturnal."],
             "day": ["Sunday league weather."],
@@ -167,6 +174,12 @@ PERSONALITIES = {
                      "{danger}%. Even Sacchi would drop deeper."],
             "safe": ["Safe. For now. The two saddest words.", "Danger back to {danger}%. Regression to the mean."],
             "menu": ["Looking for hope? It doesn't stack."],
+            "learnedWorse": ["{what}. Fights: {fights}. Health lost: {lost}. Model updated.",
+                             "I expected {oldRate} damage per second from a {what}. New estimate: {rate}. I hate being right late."],
+            "learnedBetter": ["{what}: I estimated {oldRate} damage per second. It's {rate}. Suspicious. Small sample.",
+                              "New data on the {what}: weaker than modelled. Don't celebrate."],
+            "remembers": ["{what}. Health lost to these: {lost}. Deaths: {deaths}. I kept the data. I always keep the data.",
+                          "{what} again. They hit for {rate} a second, not the {oldRate} I was promised."],
             "renamed": ["Tural. Another season, same squad."],
             "night": ["Night. Right on schedule, like every collapse."],
             "day": ["Morning. We get to be disappointed in daylight."],

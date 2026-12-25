@@ -7,7 +7,8 @@ from fastapi import Body, FastAPI, File, UploadFile
 from brain import Brain
 
 app = FastAPI()
-brain = Brain()
+# Delete this file to make everyone forget their fights
+brain = Brain(experiencePath=os.path.join(os.path.dirname(os.path.abspath(__file__)), "experience.json"))
 brainLock = threading.Lock()
 speech = None
 speechError = "Whisper is still loading"

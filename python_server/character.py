@@ -4,23 +4,23 @@ from dataclasses import dataclass, field
 from math import cos, pi, sin
 from random import Random
 
+from knowledge import kindOfMob
 from personalities import COMMON_LINES, personalityOf
 
 GESTURE_TICKS = {"hop": 40, "spin": 20, "crouch": 40, "swing": 28, "lookUp": 50, "shakeHead": 32, "dance": 60,
                  "shiftSpam": 50}
 WALKS = ("approach", "circle", "visit")
 # Most important first: only one remark is made at a time
-SITUATIONS = ("renamed", "lowHealth", "meets creeper", "hitByPlayer", "minedDiamond", "killed", "hurt", "gotMace",
+SITUATIONS = ("renamed", "learnedWorse", "learnedBetter", "lowHealth", "remembers", "meets creeper", "hitByPlayer", "minedDiamond", "killed", "hurt", "gotMace",
               "seesDiamond", "playerSneaks", "delivered", "hello", "menu", "thunder", "rain", "underground", "night", "day")
-SAME_KIND = {"husk": "zombie", "drowned": "zombie", "zombie_villager": "zombie", "stray": "skeleton", "bogged": "skeleton",
-             "cave_spider": "spider", "mooshroom": "cow", "donkey": "horse", "mule": "horse"}
+ALWAYS_TOLD = ("learnedWorse", "learnedBetter")  # even when it said something like it a moment ago
 QUIET_TIME = 2  # seconds between unprompted remarks
 REPEAT_TIME = 30  # seconds before it remarks on the same situation again
 WALK_TIME = 6
 
 
 START_STATS = {"danger": 0, "win": 100, "health": 20, "kills": 0, "hits": 0, "orders": 0, "refused": 0,
-               "refusedShare": 0}
+               "refusedShare": 0, "fights": 0, "lost": 0, "deaths": 0, "oldRate": 0, "rate": 0}
 
 
 @dataclass
@@ -37,10 +37,6 @@ class Mood:
     nextRemark: float = 0
     walk: str | None = None
     walkUntil: float = 0
-
-
-def kindOfMob(mob):
-    return SAME_KIND.get(mob["type"], mob["type"])
 
 
 class Character:
@@ -91,10 +87,11 @@ class Character:
         if situation:
             thing = happened[situation]
             if situation.startswith("meets ") and situation not in personality.lines:
-                friendly = any(mob["friendly"] for mob in npc["mobs"] if kindOfMob(mob) == thing)
+                friendly = any(mob["friendly"] for mob in npc["mobs"] if kindOfMob(mob["type"]) == thing)
                 situation = "meets animal" if friendly else "meets monster"
             gesture = personality.reacts.get(situation)
-            if now >= mood.quietUntil and now - mood.lastSaid.get(situation, -REPEAT_TIME) >= REPEAT_TIME:
+            fresh = situation in ALWAYS_TOLD or now - mood.lastSaid.get(situation, -REPEAT_TIME) >= REPEAT_TIME
+            if now >= mood.quietUntil and fresh:
                 said, own = self.pick(npc["name"], situation, what=thing.replace("_", " "), **mood.stats)
                 gesture = own or gesture
                 mood.topic = situation
@@ -158,7 +155,7 @@ class Character:
         }
         before = mood.before or senses
         happened = {name: name for name, true in senses.items() if true and not before[name]}
-        kinds = {kindOfMob(mob) for mob in npc["mobs"]}
+        kinds = {kindOfMob(mob["type"]) for mob in npc["mobs"]}
         happened |= {f"meets {kind}": kind for kind in sorted(kinds - mood.company)}
         mood.company = kinds
         if mood.name is not None and mood.name != npc["name"]:

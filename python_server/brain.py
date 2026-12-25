@@ -1,20 +1,22 @@
-"""The NPC's brain. Every cycle: sense -> believe -> reason -> choose a goal -> plan -> one action.
+"""The NPC's brain. Every cycle: sense -> learn -> believe -> reason -> choose a goal -> plan -> one action.
 
 The Java body only reports senses and carries out the action it is given.
 """
 
 from dataclasses import dataclass, field
 from math import dist
+from random import Random
 
 from character import Character, Mood
 from conversation import Conversation
 from danger import dangerProbability, observe
+from experience import NOTICEABLE, Experience
 from intent_resolver import IntentResolver
-from knowledge import LEAP_HEIGHT, RANKS, SMASH_DAMAGE, WIND_LEAP_HEIGHT, armorSlot, isWeapon, killTime, kindOf, oreInfo, tierOf, weaponStats
+from knowledge import GUESS_DPS, LEAP_HEIGHT, RANKS, SMASH_DAMAGE, WIND_LEAP_HEIGHT, armorSlot, isWeapon, killTime, kindOf, kindOfMob, oreInfo, tierOf, weaponStats
 from personalities import personalityOf
 from planner import planMining
 from rules import forwardChain
-from utility import expectedUtilities, winChance
+from utility import expectedUtilities, rankGoals, winChance
 
 HEARING_RANGE = 15
 GUARD_RADIUS = 15
@@ -44,11 +46,17 @@ class Memory:
     ownDrops: set = field(default_factory=set)  # items it handed over and must not take back
     droppedUntil: float = 0
     complaint: str | None = None
+    fights: dict = field(default_factory=dict)  # kind of mob -> the Fight going on
+    health: float | None = None  # last cycle, to notice what a hit cost
+    time: float = 0
+    armor: int = 0
     mood: Mood = field(default_factory=Mood)
 
 
 class Brain:
-    def __init__(self, seed=None):
+    def __init__(self, seed=None, experiencePath=None):
+        self.random = Random(seed)
+        self.experience = Experience(experiencePath)
         self.character = Character(seed)
         self.conversation = Conversation(seed)
         self.resolver = IntentResolver()
@@ -64,6 +72,8 @@ class Brain:
 
     def think(self, world):
         voice, self.voiceOrders = self.voiceOrders, []
+        for death in world["deaths"]:
+            self.learnFromDeath(death, world["tick"] / 20)
         replies = {npc["id"]: self.thinkFor(npc, world, voice) for npc in world["npcs"]}
         self.conversation.step(world["npcs"], self.memories, replies, world["tick"] / 20)
         return replies
@@ -95,6 +105,7 @@ class Brain:
                 self.obey(order, memory, npc, says, commands)
 
         view = self.perceive(memory, npc, now)
+        events |= self.learn(memory, npc, view["threats"], now)
         evidence = observe(npc["health"], npc["maxHealth"], view["threats"], npc["recentlyHurt"], world["night"])
         danger = dangerProbability(evidence)
         known = forwardChain(view["facts"])
@@ -105,23 +116,22 @@ class Brain:
         if npc["menuOpen"]:  # Stand still while the player looks through the inventory
             goals = [goal for goal in goals if goal in ("flee", "fight", "idle")]
         win = winChance(npc["health"], len(npc["armor"]), view["weapon"], view["threats"])
+        win = self.experience.winChance(npc["name"], view["threats"], win)
         memory.mood.stats |= {"danger": round(danger * 100), "win": round(win * 100)}
         scores = expectedUtilities(goals, danger, win, memory.job == "GUARD", memory.goal,
                                    personalityOf(npc["name"]).choices)
 
-        ranked = sorted(scores, key=scores.get, reverse=True)
-        for goal in ranked:
+        for goal in rankGoals(scores, memory.goal, self.random):
             steps = self.stepsFor(goal, memory, npc, view)
             if steps:
                 break
-        if goal != memory.goal:
-            if goal == "flee":
-                says.append(self.character.line(npc["name"], "flee", **memory.mood.stats))
-            elif memory.goal == "flee":
-                says.append(self.character.line(npc["name"], "safe", **memory.mood.stats))
+        change = "flee" if goal == "flee" else "safe" if memory.goal == "flee" else None
+        announcement = goal != memory.goal and change and self.character.line(npc["name"], change, **memory.mood.stats)
         memory.goal = goal
 
         remark, gesture = self.character.play(memory.mood, npc, now, world["night"], goal, bool(view["threats"]), events)
+        if announcement and not (remark and "remembers" in events):  # Why it runs is worth more than that it runs
+            says.append(announcement)
         if remark and not says:
             says.append(remark)
         elif says:
@@ -132,7 +142,7 @@ class Brain:
 
         reply = {
             "action": self.issue(memory, steps[0], now),
-            "reason": self.explain(goal, steps, danger, npc, scores),
+            "reason": self.explain(goal, steps, danger, win, npc, scores, view["threats"]),
             "say": says,
             "commands": commands,
             "orders": {"job": memory.job, "following": memory.following, "guardPost": memory.post},
@@ -185,6 +195,47 @@ class Brain:
                          "blockedNoOre": "I don't see any ore I can mine here."}[complaint])
         memory.complaint = complaint
 
+    # --- Learning ---
+
+    def learn(self, memory, npc, threats, now):
+        """Update what it knows about the mobs it is fighting. Returns events worth a remark."""
+        lost = memory.health - npc["health"] if memory.health is not None else 0
+        seconds = min(now - memory.time, 1)
+        over = self.experience.watch(memory.fights, npc, threats, memory.goal in ("fight", "flee"), lost, seconds, now)
+        memory.health, memory.time, memory.armor = npc["health"], now, len(npc["armor"])
+
+        events = {}
+        for mob in npc["mobs"]:
+            kind = kindOfMob(mob["type"])
+            if kind not in memory.mood.company and kind not in memory.fights and self.experience.isFeared(npc["name"], kind):
+                events["remembers"] = kind
+                self.quote(memory, npc["name"], kind, GUESS_DPS)
+        for kind, oldRate in over:
+            change = self.experience.rate(npc["name"], kind) / oldRate
+            if change > NOTICEABLE or change < 1 / NOTICEABLE:
+                events["learnedWorse" if change > 1 else "learnedBetter"] = kind
+                self.quote(memory, npc["name"], kind, oldRate)
+        return events
+
+    def quote(self, memory, name, kind, oldRate):
+        """Put what it knows about a mob in the numbers its lines can use."""
+        record = self.experience.record(name, kind)
+        memory.mood.stats |= {"fights": record["fights"], "lost": round(record["lost"]), "deaths": record["deaths"],
+                              "oldRate": round(oldRate, 1),
+                              "rate": round(self.experience.rate(name, kind), 1)}
+
+    def learnFromDeath(self, death, now):
+        """Whatever killed it took all the health it had left."""
+        memory = self.memories.pop(death["id"], None)
+        if memory is None or not memory.health:
+            return
+        if death["by"]:
+            kind = kindOfMob(death["by"])
+            self.experience.hurt(memory.fights, death["name"], kind, memory.health, memory.armor, now)
+            self.experience.record(death["name"], kind)["deaths"] += 1
+        for kind in list(memory.fights):
+            self.experience.finish(memory.fights, death["name"], kind)
+
     # --- Senses ---
 
     def handleOutcome(self, memory, npc, now):
@@ -193,18 +244,24 @@ class Brain:
         outcome = npc["action"]
         if memory.actionKey is None or outcome["id"] != memory.actionId:
             return events
-        kind = memory.actionKey[0]
+        kind, target = memory.actionKey
+        status = outcome["status"]
+        if kind == "attack" and status == "running" and target in memory.lastSeen:
+            # A mob that vanished nearby is dead, even if the body has not said so yet
+            gone = target not in {enemy["entity"] for enemy in npc["enemies"]}
+            status = "done" if gone and memory.lastSeen[target][1]["distance"] <= OUT_OF_RANGE else status
         timedOut = kind in ("mineBlock", "pickUp", "attack") and now - memory.actionStart > GIVE_UP_TIME
-        if outcome["status"] == "failed" or timedOut:
+        if status == "failed" or timedOut:
             memory.abandoned[memory.actionKey] = now + RETRY_AFTER
             memory.actionKey = None
-        elif outcome["status"] == "done":
+        elif status == "done":
             if kind == "drop":
                 memory.errand = None
                 memory.droppedUntil = now + 3
                 if memory.actionWhat != "nothing":
                     events["delivered"] = memory.actionWhat
-            elif kind == "attack":
+            elif kind == "attack" and not (memory.actionWhat == "creeper" and npc["hurtBy"] == "creeper"):  # not if it blew up
+                self.experience.record(npc["name"], kindOfMob(memory.actionWhat))["wins"] += 1
                 events["killed"] = memory.actionWhat.replace("_", " ")
             elif kind == "mineBlock" and "diamond" in memory.actionWhat:
                 events["minedDiamond"] = "diamond"
@@ -225,7 +282,7 @@ class Brain:
                 remembered[entity] = (seen, enemy)
         remembered |= {entity: (now, enemy) for entity, enemy in sensed.items() if enemy["visible"]}
         memory.lastSeen = remembered
-        threats = [enemy for _, enemy in remembered.values()]
+        threats = [enemy | {"dps": self.experience.rate(npc["name"], enemy["type"])} for _, enemy in remembered.values()]
 
         itemIds = {item["entity"] for item in npc["items"]}
         if now < memory.droppedUntil:
@@ -373,11 +430,17 @@ class Brain:
         memory.actionWhat = step.get("what") or ""
         return {**step, "id": memory.actionId}
 
-    def explain(self, goal, steps, danger, npc, scores):
+    def explain(self, goal, steps, danger, win, npc, scores, threats):
         step = steps[0]
         doing = " ".join(filter(None, ("wind smash" if "windSlot" in step else "smash" if step.get("smash") else step["type"], step.get("what"))))
         plan = f" (step 1 of {len(steps)})" if len(steps) > 1 else ""
-        others = sorted((name for name in scores if name != goal), key=scores.get, reverse=True)[:2]
+        others = sorted((name for name in scores if name != goal), key=scores.get, reverse=True)[:1 if threats else 2]
         rest = "".join(f", {name} {scores[name]:.2f}" for name in others)
-        return (f"{goal.upper()} {scores[goal]:.2f}: {doing}{plan} | danger {danger:.2f}, "
-                f"health {npc['health']:.0f}/{npc['maxHealth']:.0f}{rest}")
+        odds = learned = ""
+        if threats:
+            nearest = min(threats, key=lambda threat: threat["distance"])
+            odds = f"win {win:.2f}, "
+            learned = f" | {nearest['type'].replace('_', ' ')} hits {nearest['dps']:.1f}/s"
+            learned += f" (guessed {GUESS_DPS})" if abs(nearest["dps"] - GUESS_DPS) >= 0.3 else ""
+        return (f"{goal.upper()} {scores[goal]:.2f}: {doing}{plan} | danger {danger:.2f}, {odds}"
+                f"health {npc['health']:.0f}/{npc['maxHealth']:.0f}{rest}{learned}")
