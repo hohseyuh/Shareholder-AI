@@ -29,7 +29,7 @@ Situations:
   renamed        just got this name                 remembers      meets a mob it learned to fear
   respawned      back after dying, without its items
   learnedWorse, learnedBetter    a fight changed its mind about how hard a mob hits
-  follow, stay, job miner, job guard, job none      answers to your orders
+  follow, stay, job miner, job guard, job none, drop miner, drop guard      answers to your orders
 """
 
 from dataclasses import dataclass, field
@@ -55,6 +55,8 @@ COMMON_LINES = {
     "job miner": ["I'll mine."],
     "job guard": ["I will guard this spot."],
     "job none": ["Taking a break."],
+    "drop miner": ["No more mining."],
+    "drop guard": ["No more guarding."],
     "flee": ["Too dangerous ({danger}%), I'm getting out of here!"],
     "safe": ["Safe again."],
 }
@@ -131,6 +133,8 @@ PERSONALITIES = {
             "job miner": ["Bet. Time to mine AND craft. Literally the title."],
             "job guard": ["Nobody passes. Prime Nesta mode.", "Bet. Locked in."],
             "job none": ["Load management. Respect it."],
+            "drop miner": ["Pickaxe down. Testimonial match when?"],
+            "drop guard": ["Clean sheet bonus better hit my account.", "Off the back line. Free role unlocked."],
         },
         restless=6, talkative=15,
     ),
@@ -211,6 +215,8 @@ PERSONALITIES = {
             "job miner": ["I'll mine. We'll find coal. We always find coal."],
             "job guard": ["I'll guard it. It will fall anyway, but with structure."],
             "job none": ["Rest. The only strategy with a perfect record."],
+            "drop miner": ["Fine. The rocks won anyway."],
+            "drop guard": ["Leaving it undefended. The data will remember who asked."],
         },
         disagree=0.40,
         excuses={
@@ -238,6 +244,8 @@ PERSONALITIES = {
             "job guard/night": ["No. Night shift, no bonus, waves of zombies. Find another centre-back."],
             "job guard/lowHealth": ["No. {health} health out of 20. Run the numbers, then ask again."],
             "job none": ["No. If I stop, I start thinking. Nobody wants that."],
+            "drop miner": ["No. Sunk cost. I'm too deep, statistically and literally."],
+            "drop guard": ["No. The moment I leave, something explodes. Every time."],
             "give loot": ["No. You have a documented history with lava.",
                           "No. I'm the only asset manager in this duo."],
             "unequip": ["No. Disarming your last defender is a choice. A bad one."],

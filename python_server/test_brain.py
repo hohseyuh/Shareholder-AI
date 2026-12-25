@@ -31,7 +31,7 @@ class World:
         self.npc = {"id": "a", "name": "Test", "menuOpen": False, "mobs": [],
                     "weather": "clear", "underground": False, "playerSneaking": False, "hitByPlayer": False,
                     "resync": True, "health": 20, "maxHealth": 20, "pos": [0, 0, 0], "recentlyHurt": False, "hurtBy": None,
-                    "job": "NONE", "following": False, "guardPost": None, "rank": "JOURNEYMAN", "hand": None, "headroom": 12,
+                    "job": "NONE", "guarding": False, "following": False, "guardPost": None, "rank": "JOURNEYMAN", "hand": None, "headroom": 12,
                     "inventory": [], "armor": [], "enemies": [], "ores": [], "items": [], "heard": [],
                     "player": {"pos": [2, 0, 0], "distance": 2}, "action": {"id": 0, "status": "done"}} | senses
 
@@ -39,6 +39,8 @@ class World:
         self.tick += ticks
         self.npc |= senses
         self.npc["heard"] = list(heard)
+        if self.npc["resync"]:
+            self.npc["guarding"] = self.npc["guarding"] or self.npc["job"] == "GUARD"
         reply = self.brain.think({"tick": self.tick, "night": False, "deaths": [], "npcs": [self.npc]})["a"]
         self.npc["resync"] = False
         self.npc["action"] = {"id": reply["action"]["id"], "status": status}
@@ -184,9 +186,9 @@ class ChoiceTest(unittest.TestCase):
 
 class RulesTest(unittest.TestCase):
     def testChainsThroughIntermediateFacts(self):
-        known = forwardChain({"orderedToMine", "usablePickaxe", "seesOre", "playerInRange"})
+        known = forwardChain({"orderedToMine", "usablePickaxe", "seesOre", "playerInRange", "nothingToFight"})
         self.assertIn("canMine", known)
-        self.assertNotIn("canMine", forwardChain({"orderedToMine", "seesOre", "playerInRange"}))
+        self.assertNotIn("canMine", forwardChain({"orderedToMine", "seesOre", "playerInRange", "nothingToFight"}))
 
 
 class PlannerTest(unittest.TestCase):
@@ -314,14 +316,70 @@ class BrainTest(unittest.TestCase):
 
     def testVoiceOnlyReachesNearbyNpcs(self):
         world = World(player={"pos": [40, 0, 0], "distance": 40})
-        self.assertEqual(world.brain.hearVoice("guard this"), "job guard")
+        self.assertEqual(world.brain.hearVoice("guard this"), ["job guard"])
         self.assertEqual(world.step()["orders"]["job"], "NONE")
 
     def testTakesOrdersBackFromTheBodyAfterAnOutage(self):
         world = World()
         world.step("follow me")
         reply = world.step(resync=True, job="GUARD", guardPost=[1, 0, 0])
-        self.assertEqual(reply["orders"], {"job": "GUARD", "following": False, "guardPost": [1, 0, 0]})
+        self.assertEqual(reply["orders"], {"job": "GUARD", "guarding": True, "following": False, "guardPost": [1, 0, 0]})
+
+
+class SeveralGoalsTest(unittest.TestCase):
+    ore = {"pos": [4, 0, 0], "type": "iron_ore"}
+    sword = {"slot": 1, "item": "iron_sword"}
+
+    def testMinesGuardsAndMinesAgain(self):
+        world = World(hand="stone_pickaxe", inventory=[self.sword], ores=[self.ore])
+        reply = world.step("mine and guard this place")
+        self.assertEqual(reply["action"]["type"], "mineBlock")  # and the pickaxe stays out while it is quiet
+        self.assertEqual(reply["orders"], {"job": "MINER", "guarding": True, "following": False, "guardPost": [0, 0, 0]})
+        self.assertIn("[mine + guard]", reply["reason"])
+
+        zombie = entity(9, "zombie", [10, 0, 0])
+        reply = world.step(enemies=[zombie])
+        self.assertEqual((reply["action"]["type"], reply["action"]["what"]), ("equip", "iron_sword"))
+        armed = {"hand": "iron_sword", "inventory": [{"slot": 0, "item": "stone_pickaxe"}]}
+        self.assertEqual(world.step(**armed)["action"]["type"], "attack")
+        # One down, one still there: no mining yet
+        self.assertEqual(world.step(enemies=[entity(8, "zombie", [6, 0, 0])])["action"]["type"], "attack")
+
+        reply = world.step(enemies=[])
+        self.assertEqual((reply["action"]["type"], reply["action"]["slot"]), ("equip", 0))
+        reply = world.step(hand="stone_pickaxe", inventory=[self.sword])
+        self.assertEqual(reply["action"]["type"], "mineBlock")
+
+    def testOrdersAddUpAndAreDroppedOneByOne(self):
+        world = World(hand="stone_pickaxe", ores=[self.ore])
+        world.step("guard here")
+        world.step("mine")
+        self.assertTrue(world.step()["orders"]["guarding"])
+        self.assertEqual(world.step("stop mining")["orders"]["job"], "GUARD")
+        world.step("mine")
+        self.assertEqual(world.step("stop guarding")["orders"],
+                         {"job": "MINER", "guarding": False, "following": False, "guardPost": None})
+        self.assertEqual(world.step("guard", "relax")["orders"]["job"], "NONE")
+
+    def testAPlainMinerIgnoresFarEnemiesButNotCloseOnes(self):
+        world = World(hand="stone_pickaxe", inventory=[self.sword], ores=[self.ore])
+        world.step("mine")
+        self.assertEqual(world.step(enemies=[entity(9, "zombie", [10, 0, 0])])["action"]["type"], "mineBlock")
+        self.assertEqual(world.step(enemies=[entity(9, "zombie", [3, 0, 0])])["action"]["what"], "iron_sword")
+
+    def testStaysNearItsPostWhileMining(self):
+        world = World(hand="stone_pickaxe", ores=[self.ore | {"pos": [18, 0, 0]}])
+        self.assertNotEqual(world.step("mine and guard")["action"]["type"], "mineBlock")
+
+    def testKeepsBothJobsAfterAnOutage(self):
+        world = World(hand="stone_pickaxe", ores=[self.ore], job="MINER", guarding=True, guardPost=[1, 0, 0])
+        self.assertEqual(world.step()["orders"], {"job": "MINER", "guarding": True, "following": False, "guardPost": [1, 0, 0]})
+
+    def testCollectsOnlyABetterSwordThanItOwns(self):
+        world = World(hand="stone_pickaxe", inventory=[self.sword], items=[item(5, "stone_sword", [2, 0, 0])])
+        world.step("mine and guard")
+        self.assertNotEqual(world.step()["action"]["type"], "pickUp")
+        self.assertEqual(world.step(items=[item(6, "netherite_sword", [2, 0, 0])])["action"]["type"], "pickUp")
 
 
 CONDITIONS = ("enemies", "lowHealth", "noPickaxe", "noWeapon", "night", "rain")

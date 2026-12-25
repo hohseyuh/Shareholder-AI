@@ -32,7 +32,7 @@ public class GuardTargetGoal extends Goal {
 
     @Override
     public boolean canStart() {
-        if (npc.getJob() != NpcJob.GUARD) {
+        if (!npc.isGuarding()) {
             return false;
         }
 
@@ -64,7 +64,7 @@ public class GuardTargetGoal extends Goal {
         LivingEntity target = npc.getTarget();
         BlockPos post = npc.getGuardPost();
 
-        if (npc.getJob() != NpcJob.GUARD || post == null) {
+        if (!npc.isGuarding() || post == null) {
             return false;
         }
 

@@ -44,9 +44,9 @@ def processAudio(file: UploadFile = File(...)):
         text = speech.transcribe(audio.name)
         print(f"User said: {text}")
         with brainLock:
-            command = brain.hearVoice(text)
-        if command:
-            return {"status": "success", "command": command}
+            commands = brain.hearVoice(text)
+        if commands:
+            return {"status": "success", "command": ", ".join(commands)}
         return {"status": "ignored", "reason": "No intent found"}
     except Exception as error:
         print(f"Error processing: {error}")

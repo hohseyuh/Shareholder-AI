@@ -30,7 +30,9 @@ HAND = -1
 
 @dataclass
 class Memory:
-    job: str = "NONE"
+    # Orders. Any of these can be true at the same time.
+    mining: bool = False
+    guarding: bool = False
     following: bool = False
     post: list | None = None  # where a guard stands
     place: list | None = None  # where the NPC was told to stay
@@ -65,11 +67,10 @@ class Brain:
         self.voiceOrders = []
 
     def hearVoice(self, text):
-        """Queue a spoken order for every NPC near the player. Returns the command understood, if any."""
-        command = self.resolver.resolve(text)
-        if command:
-            self.voiceOrders.append(command)
-        return command
+        """Queue spoken orders for every NPC near the player. Returns the commands understood."""
+        commands = self.resolver.resolveAll(text)
+        self.voiceOrders += commands
+        return commands
 
     def think(self, world):
         voice, self.voiceOrders = self.voiceOrders, []
@@ -84,12 +85,12 @@ class Brain:
         respawned = False
         if npc["resync"] or npc["id"] not in self.memories:
             # A new body, or one that kept the orders while the brain was away
-            place = npc["guardPost"] if npc["job"] == "GUARD" else None
+            place = npc["guardPost"] if npc["guarding"] else None
             known = self.memories.get(npc["id"])
             respawned = known is None and npc["name"] in self.fallen
             mood = known.mood if known else Mood(stats=self.fallen.pop(npc["name"])) if respawned else Mood()
-            self.memories[npc["id"]] = Memory(mood=mood, job=npc["job"], following=npc["following"], post=place,
-                                              actionId=npc["action"]["id"])
+            self.memories[npc["id"]] = Memory(mood=mood, mining=npc["job"] == "MINER", guarding=npc["guarding"],
+                                              following=npc["following"], post=place, actionId=npc["action"]["id"])
         memory = self.memories[npc["id"]]
         says, commands = [], []
         refused = False
@@ -98,10 +99,10 @@ class Brain:
         if respawned:
             events["respawned"] = npc["name"]
         player = npc["player"]
-        orders = [self.resolver.resolve(text) for text in npc["heard"]]
+        orders = [order for text in npc["heard"] for order in self.resolver.resolveAll(text)]
         if player and player["distance"] <= HEARING_RANGE:
             orders += voice
-        for order in filter(None, orders):
+        for order in orders:
             excuse = self.character.excuse(npc["name"], order, self.troubles(npc, world["night"]),
                                            memory.mood.stats)
             if excuse:
@@ -124,7 +125,7 @@ class Brain:
         win = winChance(npc["health"], len(npc["armor"]), view["weapon"], view["threats"])
         win = self.experience.winChance(npc["name"], view["threats"], win)
         memory.mood.stats |= {"danger": round(danger * 100), "win": round(win * 100)}
-        scores = expectedUtilities(goals, danger, win, memory.job == "GUARD", memory.goal,
+        scores = expectedUtilities(goals, danger, win, memory.guarding, memory.goal,
                                    personalityOf(npc["name"]).choices)
 
         for goal in rankGoals(scores, memory.goal, self.random):
@@ -148,10 +149,11 @@ class Brain:
 
         reply = {
             "action": self.issue(memory, steps[0], now),
-            "reason": self.explain(goal, steps, danger, win, npc, scores, view["threats"]),
+            "reason": self.duties(memory) + self.explain(goal, steps, danger, win, npc, scores, view["threats"]),
             "say": says,
             "commands": commands,
-            "orders": {"job": memory.job, "following": memory.following, "guardPost": memory.post},
+            "orders": {"job": "MINER" if memory.mining else "GUARD" if memory.guarding else "NONE",
+                       "guarding": memory.guarding, "following": memory.following, "guardPost": memory.post},
         }
         if gesture:
             reply["emote"] = gesture
@@ -173,19 +175,25 @@ class Brain:
 
     def obey(self, order, memory, npc, says, commands):
         here = npc["pos"]
-        if order in ("follow", "stay", "job miner", "job guard", "job none"):
+        if order in ("follow", "stay", "job miner", "job guard", "job none", "drop miner", "drop guard"):
             says.append(self.character.line(npc["name"], order, **memory.mood.stats))
         if order == "follow":
             memory.following, memory.place, memory.post = True, None, None
         elif order == "stay":
-            memory.job, memory.following, memory.post, memory.errand = "NONE", False, None, None
+            memory.mining = memory.guarding = memory.following = False
+            memory.post = memory.errand = None
             memory.place = here
         elif order == "job miner":
-            memory.job, memory.place, memory.post, memory.complaint = "MINER", None, None, None
+            memory.mining, memory.place, memory.complaint = True, None, None  # a guard stays one
         elif order == "job guard":
-            memory.job, memory.following, memory.place, memory.post = "GUARD", False, None, here
+            memory.guarding, memory.following, memory.place, memory.post = True, False, None, here  # a miner stays one
+        elif order == "drop miner":
+            memory.mining = False
+        elif order == "drop guard":
+            memory.guarding, memory.post = False, None
         elif order == "job none":
-            memory.job, memory.following, memory.place, memory.post = "NONE", False, None, None
+            memory.mining = memory.guarding = memory.following = False
+            memory.place = memory.post = None
         elif order == "give loot":
             memory.errand = "loot"
         elif order == "unequip":
@@ -311,15 +319,17 @@ class Brain:
                  if item["entity"] not in memory.ownDrops and available("pickUp", item["entity"])]
         groundPickaxes = [{"id": item["entity"], "pos": item["pos"], "tier": tierOf(item["item"]), "item": item["item"]}
                           for item in items if kindOf(item["item"]) == "pickaxe" and tierOf(item["item"]) <= rank]
-        ores = [ore for ore in npc["ores"] if available("mineBlock", tuple(ore["pos"]))]
+        ores = [ore for ore in npc["ores"] if available("mineBlock", tuple(ore["pos"]))
+                and (not memory.post or dist(ore["pos"], memory.post) <= GUARD_RADIUS)]  # a guard keeps near its post
 
-        guarding = memory.job == "GUARD"
+        guarding = memory.guarding
         anchor = memory.post or (player["pos"] if player else npc["pos"])  # a guard told to follow protects the player
         enemiesToFight = [threat for threat in threats if threat["entity"] in sensed and available("attack", threat["entity"]) and (
             threat["distance"] < 5 or guarding and dist(threat["pos"], anchor) <= GUARD_RADIUS)]
         betterWeapon = self.betterWeapon(npc)
-        gear = self.unwornGear(npc, betterWeapon if guarding else None)
-        wanted = [item for item in items if self.wants(item["item"], memory.job, npc)]
+        # Someone who also mines keeps the pickaxe out, and draws the weapon when there is something to fight
+        gear = self.unwornGear(npc, betterWeapon if guarding and not memory.mining else None)
+        wanted = [item for item in items if self.wants(item["item"], memory, npc)]
 
         bestTier = max([heldTier, *bagPickaxes.values(), *(pickaxe["tier"] for pickaxe in groundPickaxes)])
         place = memory.post or memory.place
@@ -328,7 +338,8 @@ class Brain:
             "threatAtMe": any(threat["distance"] < 5 for threat in enemiesToFight),
             "threatNearPost": guarding and enemiesToFight,
             "guarding": guarding,
-            "orderedToMine": memory.job == "MINER",
+            "orderedToMine": memory.mining,
+            "nothingToFight": not enemiesToFight,
             "usablePickaxe": bestTier >= 0,
             "noUsablePickaxe": bestTier < 0,
             "seesOre": any(bestTier >= oreInfo(ore["type"])[1] for ore in ores),
@@ -370,15 +381,16 @@ class Brain:
             gear.append(weapon)
         return gear
 
-    def wants(self, item, job, npc):
+    def wants(self, item, memory, npc):
         kind = kindOf(item)
-        if job == "MINER":
-            return kind == "loot"  # pickaxes are the planner's business
-        if job == "GUARD":
+        if memory.mining and kind == "loot":  # pickaxes are the planner's business
+            return True
+        if memory.guarding:
             if kind == "windCharge":
                 return True
             if isWeapon(item):
-                return self.isBetter(item, npc["hand"])
+                owned = [npc["hand"], *(entry["item"] for entry in npc["inventory"])]
+                return all(self.isBetter(item, weapon) for weapon in owned)
             return kind == "armor" and armorSlot(item) not in npc["armor"]
         return False
 
@@ -423,7 +435,7 @@ class Brain:
             return [{"type": "moveTo", "pos": player["pos"], "speed": 1.2, "what": "player"}]
         if goal == "return":
             return [{"type": "moveTo", "pos": view["place"], "speed": 1.0, "what": "post"}]
-        free = memory.job == "NONE" and not view["place"] and not memory.following and not npc["menuOpen"]
+        free = not memory.mining and not memory.guarding and not view["place"] and not memory.following and not npc["menuOpen"]
         return [{"type": "wander" if free else "wait"}]
 
     def issue(self, memory, step, now):
@@ -440,6 +452,11 @@ class Brain:
             memory.actionStart = now
         memory.actionWhat = step.get("what") or ""
         return {**step, "id": memory.actionId}
+
+    def duties(self, memory):
+        """All its orders, when it has more than one."""
+        orders = [name for name, true in (("mine", memory.mining), ("guard", memory.guarding), ("follow", memory.following)) if true]
+        return f"[{' + '.join(orders)}] " if len(orders) > 1 else ""
 
     def explain(self, goal, steps, danger, win, npc, scores, threats):
         step = steps[0]

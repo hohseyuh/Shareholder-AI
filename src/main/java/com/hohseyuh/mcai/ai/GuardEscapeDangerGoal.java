@@ -25,7 +25,7 @@ public class GuardEscapeDangerGoal extends Goal {
     @Override
     public boolean canStart() {
         // DON'T FLEE if we're a guard in combat!
-        if (npc.getJob() == NpcJob.GUARD && npc.getTarget() != null) {
+        if (npc.isGuarding() && npc.getTarget() != null) {
             return false; // Stand and fight!
         }
 
@@ -40,7 +40,7 @@ public class GuardEscapeDangerGoal extends Goal {
     @Override
     public boolean shouldContinue() {
         // Stop fleeing if we became a guard
-        if (npc.getJob() == NpcJob.GUARD && npc.getTarget() != null) {
+        if (npc.isGuarding() && npc.getTarget() != null) {
             return false;
         }
 

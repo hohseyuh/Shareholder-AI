@@ -43,6 +43,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
 
     // --- STATE ---
     private NpcJob currentJob = NpcJob.NONE;
+    private boolean alsoGuarding = false; // a miner can guard at the same time
     private MinerLevel minerClass = MinerLevel.APPRENTICE;
     private BlockPos guardPost;
     private GlobalPos home; // where it first appeared, and comes back to after death
@@ -149,6 +150,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
 
         // Remember the orders, so the Java goals can carry on if the brain goes away
         this.currentJob = NpcJob.valueOf(orders.get("job").getAsString());
+        this.alsoGuarding = orders.get("guarding").getAsBoolean();
         this.followTarget = orders.get("following").getAsBoolean() ? this.getWorld().getClosestPlayer(this, 64) : null;
         JsonElement post = orders.get("guardPost");
         this.guardPost = post.isJsonNull() ? null
@@ -412,6 +414,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
 
     public void setJob(NpcJob newJob) {
         this.currentJob = newJob;
+        this.alsoGuarding = false;
         this.getNavigation().stop();
         this.sendMessage("Job changed to: " + newJob.name());
         this.isRequestingTool = false;
@@ -452,6 +455,10 @@ public class SimpleNpcEntity extends PathAwareEntity {
 
     public NpcJob getJob() {
         return currentJob;
+    }
+
+    public boolean isGuarding() {
+        return currentJob == NpcJob.GUARD || alsoGuarding;
     }
 
     public MinerLevel getMinerClass() {
@@ -523,6 +530,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
         super.writeCustomDataToNbt(nbt);
         nbt.putString("MinerClass", this.minerClass.name());
         nbt.putString("CurrentJob", this.currentJob.name());
+        nbt.putBoolean("AlsoGuarding", this.alsoGuarding);
         nbt.putBoolean("IsRequestingTool", this.isRequestingTool);
         // Only guards have a post
         if (this.guardPost != null) {
@@ -565,6 +573,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
                 this.minerClass = MinerLevel.APPRENTICE;
             }
         }
+        this.alsoGuarding = nbt.getBoolean("AlsoGuarding");
         this.isRequestingTool = nbt.getBoolean("IsRequestingTool");
         this.guardPost = nbt.contains("GuardPost") ? BlockPos.fromLong(nbt.getLong("GuardPost")) : null;
 

@@ -31,7 +31,7 @@ public class NpcMeleeAttackGoal extends Goal {
         if (target == null || !target.isAlive()) {
             return false;
         }
-        return npc.getJob() == NpcJob.GUARD;
+        return npc.isGuarding();
     }
 
     @Override
@@ -40,7 +40,7 @@ public class NpcMeleeAttackGoal extends Goal {
         if (target == null || !target.isAlive()) {
             return false;
         }
-        if (npc.getJob() != NpcJob.GUARD) {
+        if (!npc.isGuarding()) {
             return false;
         }
         // More aggressive - chase further
@@ -55,7 +55,7 @@ public class NpcMeleeAttackGoal extends Goal {
         this.failedPathAttempts = 0;
         
         // Equip a sword from inventory if not already holding one (Guards only)
-        if (npc.getJob() == NpcJob.GUARD) {
+        if (npc.isGuarding()) {
             equipBestSword();
         }
     }

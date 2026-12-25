@@ -51,6 +51,7 @@ public final class NpcSenses {
         senses.add("pos", pos(npc.getPos()));
         senses.addProperty("recentlyHurt", npc.getRecentDamageSource() != null);
         senses.addProperty("job", npc.getJob().name());
+        senses.addProperty("guarding", npc.isGuarding());
         senses.addProperty("following", npc.getFollowTarget() != null);
         senses.add("guardPost", post == null ? JsonNull.INSTANCE : pos(post.toBottomCenterPos()));
         senses.addProperty("rank", npc.getMinerClass().name());
