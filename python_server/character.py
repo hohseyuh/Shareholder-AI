@@ -11,7 +11,7 @@ GESTURE_TICKS = {"hop": 40, "spin": 20, "crouch": 40, "swing": 28, "lookUp": 50,
                  "shiftSpam": 50}
 WALKS = ("approach", "circle", "visit")
 # Most important first: only one remark is made at a time
-SITUATIONS = ("renamed", "learnedWorse", "learnedBetter", "lowHealth", "remembers", "meets creeper", "hitByPlayer", "minedDiamond", "killed", "hurt", "gotMace",
+SITUATIONS = ("renamed", "learnedWorse", "learnedBetter", "lowHealth", "remembers", "respawned", "meets creeper", "hitByPlayer", "minedDiamond", "killed", "hurt", "gotMace",
               "seesDiamond", "playerSneaks", "delivered", "hello", "menu", "thunder", "rain", "underground", "night", "day")
 ALWAYS_TOLD = ("learnedWorse", "learnedBetter")  # even when it said something like it a moment ago
 QUIET_TIME = 2  # seconds between unprompted remarks

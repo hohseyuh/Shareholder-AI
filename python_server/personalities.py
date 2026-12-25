@@ -27,6 +27,7 @@ Situations:
   flee           starts running away                safe           danger has passed
   menu           you open its inventory             playerSneaks   you sneak next to it
   renamed        just got this name                 remembers      meets a mob it learned to fear
+  respawned      back after dying, without its items
   learnedWorse, learnedBetter    a fight changed its mind about how hard a mob hits
   follow, stay, job miner, job guard, job none      answers to your orders
 """
@@ -99,6 +100,8 @@ PERSONALITIES = {
                              "{what} is him actually. {lost} health gone. I respect the grind."],
             "learnedBetter": ["{what} is washed. Fraud watch.", "I had {what} rated way too high. Overhyped wonderkid."],
             "remembers": ["Oh it's {what} again. Head to head: {deaths} deaths. Bro has my number.", "{what}. The rematch. Do NOT show the last highlights."],
+            "respawned": ["I didn't die. I got subbed off and subbed back on.", "Respawned. Same GOAT, zero items. Who has my stuff?",
+                          "That death was offside. VAR sent me back."],
             "renamed": ["Omar has entered the chat."],
             "night": ["Champions League hours.", "Night shift. The rizz is nocturnal."],
             "day": ["Sunday league weather."],
@@ -180,6 +183,8 @@ PERSONALITIES = {
                               "New data on the {what}: weaker than modelled. Don't celebrate."],
             "remembers": ["{what}. Health lost to these: {lost}. Deaths: {deaths}. I kept the data. I always keep the data.",
                           "{what} again. They hit for {rate} a second, not the {oldRate} I was promised."],
+            "respawned": ["I'm back. Inventory: zero. Expectations: also zero.", "Even death didn't want to keep me.",
+                          "Respawned. So now I get to do all of it again."],
             "renamed": ["Tural. Another season, same squad."],
             "night": ["Night. Right on schedule, like every collapse."],
             "day": ["Morning. We get to be disappointed in daylight."],

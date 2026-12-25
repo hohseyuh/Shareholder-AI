@@ -55,6 +55,11 @@ class Experience:
         known = self.look(name, kind)
         return (GUESS_DPS * PRIOR_SECONDS + known["damage"]) / (PRIOR_SECONDS + known["seconds"])
 
+    def deadliness(self, name, mobType):
+        """Share of its finished duels with this kind of mob that killed it."""
+        known = self.look(name, kindOfMob(mobType))
+        return known["deaths"] / max(1, known["deaths"] + known["wins"])
+
     def isFeared(self, name, kind):
         """Has it learned, from its own fights, that this mob is worse than it thought?"""
         known = self.look(name, kind)

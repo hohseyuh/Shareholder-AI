@@ -2,6 +2,7 @@ package com.hohseyuh.mcai;
 
 import com.hohseyuh.mcai.ai.NpcJob;
 import com.hohseyuh.mcai.entity.ModEntities;
+import com.hohseyuh.mcai.entity.Respawner;
 import com.hohseyuh.mcai.entity.custom.SimpleNpcEntity;
 import com.hohseyuh.mcai.mixin.MobEntityAccessor;
 import com.hohseyuh.mcai.network.BrainLink;
@@ -34,6 +35,10 @@ public class Mcai implements ModInitializer {
             brainLink = new BrainLink();
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> brainLink.tick(server));
+
+        // Dead NPCs come back
+        ServerTickEvents.END_SERVER_TICK.register(Respawner::tick);
+        ServerLifecycleEvents.SERVER_STOPPING.register(Respawner::finish);
 
         // 2. Hostile mobs hunt NPCs too, after players. Neutral ones (endermen, zombified piglins) do not.
         ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {

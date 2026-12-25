@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.hohseyuh.mcai.Mcai;
 import com.hohseyuh.mcai.ai.*;
+import com.hohseyuh.mcai.entity.Respawner;
 import com.hohseyuh.mcai.inventory.NpcInventory;
 import com.hohseyuh.mcai.inventory.NpcScreenHandler;
 import net.minecraft.block.BlockState;
@@ -14,17 +15,23 @@ import net.minecraft.entity.ai.goal.*;
 import net.minecraft.entity.attribute.DefaultAttributeContainer;
 import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.entity.damage.DamageTypes;
 import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.PathAwareEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtList;
+import net.minecraft.registry.RegistryKey;
+import net.minecraft.registry.RegistryKeys;
 import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
+import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.GlobalPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
@@ -38,6 +45,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
     private NpcJob currentJob = NpcJob.NONE;
     private MinerLevel minerClass = MinerLevel.APPRENTICE;
     private BlockPos guardPost;
+    private GlobalPos home; // where it first appeared, and comes back to after death
 
     // Logic Vars
     private PlayerEntity followTarget;
@@ -231,10 +239,42 @@ public class SimpleNpcEntity extends PathAwareEntity {
         this.menuOpen = open;
     }
 
+    // =============================================================
+    // 1D. DEATH
+    // =============================================================
+    @Override
+    public void onDeath(DamageSource source) {
+        // The /kill command is how to get rid of an NPC for good
+        if (!this.dead && !this.isRemoved() && this.getWorld() instanceof ServerWorld world
+                && !source.isOf(DamageTypes.GENERIC_KILL))
+            Respawner.add(world.getServer(), this);
+        super.onDeath(source);
+    }
+
+    @Override
+    protected void dropEquipment(ServerWorld world, DamageSource source, boolean causedByPlayer) {
+        // Mobs drop what they wear only by luck. An NPC drops everything, below.
+    }
+
     @Override
     protected void dropInventory() {
         super.dropInventory();
         this.inventory.clearToList().forEach(this::dropStack);
+        for (EquipmentSlot slot : EquipmentSlot.values()) {
+            this.dropStack(this.getEquippedStack(slot));
+            this.equipStack(slot, ItemStack.EMPTY);
+        }
+    }
+
+    public GlobalPos getHome() {
+        return home != null ? home : GlobalPos.create(this.getWorld().getRegistryKey(), this.getBlockPos());
+    }
+
+    /** Makes this fresh body the one that died. */
+    public void returnAs(Text name, MinerLevel rank, GlobalPos home) {
+        this.setCustomName(name);
+        this.minerClass = rank;
+        this.home = home;
     }
 
     // =============================================================
@@ -245,6 +285,7 @@ public class SimpleNpcEntity extends PathAwareEntity {
         super.mobTick();
         if (this.getWorld().isClient)
             return;
+        this.home = getHome();
 
         // A. Chat Queue
         if (messageDelayTimer > 0) {
@@ -488,6 +529,11 @@ public class SimpleNpcEntity extends PathAwareEntity {
             nbt.putLong("GuardPost", this.guardPost.asLong());
         }
 
+        if (this.home != null) {
+            nbt.putLong("Home", this.home.pos().asLong());
+            nbt.putString("HomeWorld", this.home.dimension().getValue().toString());
+        }
+
         nbt.putInt("SelectedSlot", this.inventory.getSelected());
 
         NbtList list = new NbtList();
@@ -521,6 +567,12 @@ public class SimpleNpcEntity extends PathAwareEntity {
         }
         this.isRequestingTool = nbt.getBoolean("IsRequestingTool");
         this.guardPost = nbt.contains("GuardPost") ? BlockPos.fromLong(nbt.getLong("GuardPost")) : null;
+
+        if (nbt.contains("Home")) {
+            this.home = GlobalPos.create(
+                    RegistryKey.of(RegistryKeys.WORLD, Identifier.of(nbt.getString("HomeWorld"))),
+                    BlockPos.fromLong(nbt.getLong("Home")));
+        }
 
         NbtList list = nbt.getList("Inventory", 10);
         for (int i = 0; i < list.size(); ++i) {

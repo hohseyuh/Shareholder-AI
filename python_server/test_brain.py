@@ -15,7 +15,7 @@ from utility import rankGoals
 
 def entity(entityId, kind, pos, health=20, visible=True):
     return {"entity": entityId, "type": kind, "pos": pos, "distance": sum(c * c for c in pos) ** 0.5,
-            "health": health, "visible": visible, "dps": 2.5}
+            "health": health, "visible": visible, "dps": 2.5, "deadliness": 0}
 
 
 def item(entityId, name, pos):
@@ -124,12 +124,28 @@ class ExperienceTest(unittest.TestCase):
         world.npc["resync"] = True
         self.assertEqual(world.step(name="Omar", enemies=[creeper])["action"]["type"], "attack")
 
+    def testDyingWhileWeakIsStillALesson(self):
+        world = World(name="Tural", health=6)
+        self.fight(world, seconds=2, end="dies")
+        self.assertEqual(world.step(enemies=[entity(5, "creeper", [4, 0, 0])])["action"]["type"], "moveAway")
+
     def testSaysWhyItRunsFromAnOldEnemy(self):
         world = World(name="Tural")
         self.fight(world, seconds=2, end="dies")
         creeper = entity(5, "creeper", [3, 0, 0]) | {"friendly": False}
         said = " ".join(world.step(enemies=[creeper], mobs=[creeper])["say"])
         self.assertTrue("kept the data" in said or "promised" in said, said)
+
+    def testComesBackAsTheSameCharacter(self):
+        world = World(name="Omar")
+        world.step("mine")
+        self.fight(world, seconds=1)
+        world.brain.think({"tick": world.tick, "night": False, "npcs": [], "deaths": [{"id": "a", "name": "Omar", "by": None}]})
+        world.npc |= {"id": "b", "resync": True, "job": "NONE"}
+        reply = world.brain.think({"tick": world.tick + 100, "night": False, "deaths": [], "npcs": [world.npc]})["b"]
+        self.assertIn(reply["say"][0], PERSONALITIES["omar"].lines["respawned"])
+        self.assertEqual(reply["orders"]["job"], "NONE")
+        self.assertEqual(world.brain.memories["b"].mood.stats["orders"], 1)
 
     def testCountsAKillTheBodyDidNotReport(self):
         for kind, hurtBy, wins in (("zombie", None, 1), ("creeper", "creeper", 0)):

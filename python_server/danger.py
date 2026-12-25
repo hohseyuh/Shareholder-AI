@@ -2,7 +2,7 @@
 
 "Danger" means the NPC is likely to be badly hurt soon. It cannot be observed directly, so each piece
 of evidence shifts the belief by P(evidence | danger) / P(evidence | safe). The numbers are hand-set, but
-"fierce" depends on how hard the NPC has learned that a mob hits.
+"fierce" depends on how hard the NPC has learned that a mob hits, and on whether it was killed by one.
 
 The evidence is fuzzy: 35% health is not simply "low" or "medium" but 0.5 low and 0.5 medium. Each value
 counts by its degree, so the danger moves smoothly instead of jumping at a cutoff.
@@ -39,9 +39,9 @@ def yesOrNo(degree):
 
 
 def fierceness(threat):
-    """How much a threat counts as a hard hitter that can reach the NPC."""
+    """How much a threat counts as a hard hitter, or a past killer, that can reach the NPC."""
     reach = ENEMY_REACH.get(kindOfMob(threat["type"]), DEFAULT_REACH)
-    return rise(threat["dps"], GUESS_DPS, 5) * (1 - rise(threat["distance"], reach + 2, reach + 5))
+    return max(rise(threat["dps"], GUESS_DPS, 5), threat["deadliness"]) * (1 - rise(threat["distance"], reach + 2, reach + 5))
 
 
 def observe(health, maxHealth, threats, recentlyHurt, night):

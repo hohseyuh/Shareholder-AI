@@ -61,6 +61,7 @@ class Brain:
         self.conversation = Conversation(seed)
         self.resolver = IntentResolver()
         self.memories = {}
+        self.fallen = {}  # name -> statistics of one that died, for when it respawns
         self.voiceOrders = []
 
     def hearVoice(self, text):
@@ -80,17 +81,22 @@ class Brain:
 
     def thinkFor(self, npc, world, voice):
         now = world["tick"] / 20
+        respawned = False
         if npc["resync"] or npc["id"] not in self.memories:
-            # The body kept the orders while the brain was away
+            # A new body, or one that kept the orders while the brain was away
             place = npc["guardPost"] if npc["job"] == "GUARD" else None
             known = self.memories.get(npc["id"])
-            self.memories[npc["id"]] = Memory(mood=known.mood if known else Mood(), job=npc["job"], following=npc["following"], post=place,
+            respawned = known is None and npc["name"] in self.fallen
+            mood = known.mood if known else Mood(stats=self.fallen.pop(npc["name"])) if respawned else Mood()
+            self.memories[npc["id"]] = Memory(mood=mood, job=npc["job"], following=npc["following"], post=place,
                                               actionId=npc["action"]["id"])
         memory = self.memories[npc["id"]]
         says, commands = [], []
         refused = False
 
         events = self.handleOutcome(memory, npc, now)
+        if respawned:
+            events["respawned"] = npc["name"]
         player = npc["player"]
         orders = [self.resolver.resolve(text) for text in npc["heard"]]
         if player and player["distance"] <= HEARING_RANGE:
@@ -227,7 +233,10 @@ class Brain:
     def learnFromDeath(self, death, now):
         """Whatever killed it took all the health it had left."""
         memory = self.memories.pop(death["id"], None)
-        if memory is None or not memory.health:
+        if memory is None:
+            return
+        self.fallen[death["name"]] = memory.mood.stats
+        if not memory.health:
             return
         if death["by"]:
             kind = kindOfMob(death["by"])
@@ -282,7 +291,9 @@ class Brain:
                 remembered[entity] = (seen, enemy)
         remembered |= {entity: (now, enemy) for entity, enemy in sensed.items() if enemy["visible"]}
         memory.lastSeen = remembered
-        threats = [enemy | {"dps": self.experience.rate(npc["name"], enemy["type"])} for _, enemy in remembered.values()]
+        threats = [enemy | {"dps": self.experience.rate(npc["name"], enemy["type"]),
+                            "deadliness": self.experience.deadliness(npc["name"], enemy["type"])}
+                   for _, enemy in remembered.values()]
 
         itemIds = {item["entity"] for item in npc["items"]}
         if now < memory.droppedUntil:
