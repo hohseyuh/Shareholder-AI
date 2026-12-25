@@ -10,6 +10,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.mob.Angerable;
+import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.mob.HostileEntity;
 import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.Monster;
@@ -57,6 +58,8 @@ public final class NpcSenses {
         senses.addProperty("headroom", headroom(npc));
         senses.add("action", npc.reportAction());
         senses.add("player", player == null ? JsonNull.INSTANCE : locate(npc, player));
+
+        senses.addProperty("hurtBy", attackerOf(npc));
 
         World world = npc.getWorld();
         senses.addProperty("weather", world.isThundering() ? "thunder" : world.isRaining() ? "rain" : "clear");
@@ -133,6 +136,22 @@ public final class NpcSenses {
         }
         senses.add("ores", ores);
         return senses;
+    }
+
+    /** What the brain should learn from an NPC that just died. */
+    public static JsonObject describeDeath(SimpleNpcEntity npc) {
+        JsonObject death = new JsonObject();
+        death.addProperty("id", npc.getUuidAsString());
+        death.addProperty("name", npc.getName().getString());
+        death.addProperty("by", attackerOf(npc));
+        return death;
+    }
+
+    /** The type of hostile mob behind the last hit, or null if it was a fall, a player and so on. */
+    private static String attackerOf(SimpleNpcEntity npc) {
+        DamageSource source = npc.getRecentDamageSource();
+        return source != null && source.getAttacker() instanceof HostileEntity mob
+                ? Registries.ENTITY_TYPE.getId(mob.getType()).getPath() : null;
     }
 
     /** Free blocks above the NPC, so the brain knows how high it can leap. */

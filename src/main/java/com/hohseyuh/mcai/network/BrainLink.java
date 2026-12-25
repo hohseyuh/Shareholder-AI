@@ -36,6 +36,8 @@ public class BrainLink {
             .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(1))
             .build();
+    private List<SimpleNpcEntity> known = new ArrayList<>(); // alive last tick
+    private final List<JsonObject> deaths = new ArrayList<>(); // not yet told to the brain
     private boolean waiting;
     private int nextRequest;
 
@@ -44,9 +46,15 @@ public class BrainLink {
         for (ServerWorld world : server.getWorlds())
             npcs.addAll(world.getEntitiesByType(ModEntities.SIMPLE_NPC, Entity::isAlive));
 
+        for (SimpleNpcEntity npc : known) {
+            if (npc.isDead())
+                deaths.add(NpcSenses.describeDeath(npc));
+        }
+        known = npcs;
+
         if (server.getTicks() % THINK_INTERVAL == 0)
             showReasons(server, npcs);
-        if (npcs.isEmpty() || waiting || server.getTicks() < nextRequest)
+        if (npcs.isEmpty() && deaths.isEmpty() || waiting || server.getTicks() < nextRequest)
             return;
 
         waiting = true;
@@ -63,6 +71,10 @@ public class BrainLink {
         world.addProperty("tick", server.getTicks());
         world.addProperty("night", server.getOverworld().isNight());
         world.add("npcs", senses);
+        List<JsonObject> reported = List.copyOf(deaths);
+        JsonArray lost = new JsonArray();
+        reported.forEach(lost::add);
+        world.add("deaths", lost);
 
         HttpRequest request = HttpRequest.newBuilder(THINK_URL)
                 .timeout(Duration.ofSeconds(2))
@@ -73,7 +85,9 @@ public class BrainLink {
                 .whenComplete((response, error) -> server.execute(() -> {
                     waiting = false;
                     boolean answered = error == null && response.statusCode() == 200 && apply(response.body(), asked);
-                    if (!answered)
+                    if (answered)
+                        deaths.removeAll(reported);
+                    else
                         orders.forEach(SimpleNpcEntity::hearAgain);
                     nextRequest = server.getTicks() + (answered ? THINK_INTERVAL : RETRY_INTERVAL);
                 }));
